@@ -80,7 +80,27 @@ export function App() {
     ]);
     setData((prev) => {
       const nextSales = snapshot ? snapshot.sales : prev.sales;
-      const nextShifts = snapshot ? snapshot.shifts : prev.shifts;
+      // Deduplicate shifts by shiftId (prefer CLOSED over OPEN in case older rows used `-CLOSED` suffix)
+      const shiftMap = new Map<string, ShiftRecord>();
+      for (const sh of snapshot ? snapshot.shifts : prev.shifts) {
+        const existing = shiftMap.get(sh.shiftId);
+        if (!existing || (existing.status === 'OPEN' && sh.status === 'CLOSED')) {
+          shiftMap.set(sh.shiftId, sh);
+        }
+      }
+      // Also preserve local CLOSED status if a close-shift outbox item is still pending sync
+      const pendingClosedShiftIds = new Set(
+        prev.outbox
+          .filter((o) => !o.synced && o.entityType === 'shift' && o.payload.status === 'CLOSED')
+          .map((o) => String(o.payload.shiftId || ''))
+      );
+      const nextShifts = Array.from(shiftMap.values()).map((sh) => {
+        if (pendingClosedShiftIds.has(sh.shiftId) && sh.status === 'OPEN') {
+          const localClosed = prev.shifts.find((ls) => ls.shiftId === sh.shiftId && ls.status === 'CLOSED');
+          return localClosed || sh;
+        }
+        return sh;
+      });
       const nextExpenses = snapshot ? snapshot.expenses : prev.expenses;
       const nextNotifs = snapshot ? snapshot.notifications : prev.notifications;
 
@@ -287,7 +307,9 @@ export function App() {
           payload: updatedShift as unknown as Record<string, unknown>,
           createdAt: closedAt,
         },
-        ...prev.outbox,
+        ...prev.outbox.filter(
+          (o) => !(o.entityType === 'shift' && String(o.payload.shiftId || '') === activeShift.shiftId)
+        ),
       ],
     }));
     setShowCloseShift(false);

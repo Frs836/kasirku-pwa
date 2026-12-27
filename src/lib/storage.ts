@@ -247,10 +247,11 @@ export async function pushOutboxToSupabase(
         if (!error) syncedIds.push(item.clientUuid);
       } else if (item.entityType === 'shift') {
         const sh = item.payload;
+        const shiftKey = String(sh.shiftId || item.clientUuid).replace(/-CLOSED$/, '');
         const { error } = await client.from('shifts').upsert(
           {
-            client_uuid: item.clientUuid,
-            shift_code: sh.shiftId || '',
+            client_uuid: shiftKey,
+            shift_code: shiftKey,
             outlet_id: outletId,
             cashier_name: sh.cashierName,
             opening_cash: sh.openingCash,
