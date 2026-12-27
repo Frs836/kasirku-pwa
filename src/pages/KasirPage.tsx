@@ -22,7 +22,7 @@ import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ReceiptPreview } from '../components/ReceiptPreview';
 import { useHidBarcodeScanner } from '../hooks/useHidBarcodeScanner';
 import { playScanFeedback } from '../lib/feedback';
-import { calculateMdrFee, formatRupiah } from '../lib/math';
+import { calculateMdrFee, computePaymentBreakdown, formatRupiah } from '../lib/math';
 import type {
   AppData,
   AppUser,
@@ -109,6 +109,12 @@ export function KasirPage({
     Math.max(0, parseInt(discountInput.replace(/[^0-9]/g, ''), 10) || 0)
   );
   const cartTotal = Math.max(0, cartGross - cartDiscount);
+
+  const shiftStats = useMemo(() => {
+    if (!activeShift) return null;
+    const shiftSales = data.sales.filter((s) => s.shiftId === activeShift.shiftId);
+    return computePaymentBreakdown(shiftSales);
+  }, [data.sales, activeShift]);
 
   const qtyForProduct = (productId: string) =>
     cart.filter((l) => l.productId === productId).reduce((s, l) => s + l.qtyUnit, 0);
@@ -398,6 +404,27 @@ export function KasirPage({
             )}
           </div>
         </div>
+
+        {/* Running Shift Omset Panel (Cash & QRIS Breakdown) */}
+        {activeShift && shiftStats && (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-[#E3E6EC] bg-[#FAFBFD] px-3 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-[#646D7E]">
+                Omset Shift ({shiftStats.trxCount} trx):{' '}
+                <strong className="text-xs text-[#141821] tabular-nums">{formatRupiah(shiftStats.totalOmset)}</strong>
+              </span>
+              <span className="text-[#646D7E]">
+                Cash: <strong className="text-[#147D4B] tabular-nums">{formatRupiah(shiftStats.cashTotal)}</strong>
+              </span>
+              <span className="text-[#646D7E]">
+                QRIS: <strong className="text-[#1E3A5F] tabular-nums">{formatRupiah(shiftStats.qrisTotal)}</strong>
+              </span>
+            </div>
+            <span className="text-[#646D7E] tabular-nums">
+              Modal: <strong className="text-[#3A4252]">{formatRupiah(activeShift.openingCash)}</strong>
+            </span>
+          </div>
+        )}
 
         {/* Search, Category Pills & Layout Toggle */}
         <div className="space-y-2 border-b border-[#E3E6EC] bg-white px-3 py-2.5">

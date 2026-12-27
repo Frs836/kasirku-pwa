@@ -25,6 +25,32 @@ export function calculateMdrFee(netTotal: number, mdrBps: number): number {
   return Math.round((netTotal * mdrBps) / 10000);
 }
 
+/** Splits paid sales into integer Cash, QRIS, total omset, and count (handles SPLIT payments). */
+export function computePaymentBreakdown(
+  sales: { status: string; paymentMethod: string; netTotal: number; splitCashAmount?: number; splitQrisAmount?: number }[]
+): { totalOmset: number; cashTotal: number; qrisTotal: number; trxCount: number } {
+  let cashTotal = 0;
+  let qrisTotal = 0;
+  let totalOmset = 0;
+  let trxCount = 0;
+  for (const s of sales) {
+    if (s.status !== 'PAID') continue;
+    trxCount += 1;
+    totalOmset += s.netTotal;
+    if (s.paymentMethod === 'CASH') {
+      cashTotal += s.netTotal;
+    } else if (s.paymentMethod === 'QRIS') {
+      qrisTotal += s.netTotal;
+    } else if (s.paymentMethod === 'SPLIT') {
+      const sc = s.splitCashAmount ?? 0;
+      const sq = s.splitQrisAmount ?? Math.max(0, s.netTotal - sc);
+      cashTotal += sc;
+      qrisTotal += sq;
+    }
+  }
+  return { totalOmset, cashTotal, qrisTotal, trxCount };
+}
+
 function hexToRgb(hex: string): [number, number, number] {
   const cleaned = hex.trim().replace('#', '');
   if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return [122, 28, 44]; // default maroon #7A1C2C

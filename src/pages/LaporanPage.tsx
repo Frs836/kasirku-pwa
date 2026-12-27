@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Download, Plus, Printer, RotateCcw, X } from 'lucide-react';
 import { ReceiptPreview } from '../components/ReceiptPreview';
 import { verifyUserPin } from '../lib/auth';
-import { calculateMdrFee, formatRupiah } from '../lib/math';
+import { calculateMdrFee, computePaymentBreakdown, formatRupiah } from '../lib/math';
 import type { AppData, ExpenseRecord, SaleRecord } from '../types';
 
 interface Props {
@@ -51,14 +51,24 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
   const paidSales = periodFilteredSales.filter((s) => s.status === 'PAID');
   const grossSales = paidSales.reduce((s, x) => s + x.grossTotal, 0);
   const netSales = paidSales.reduce((s, x) => s + x.netTotal, 0);
-  const cashTotal = paidSales.filter((s) => s.paymentMethod === 'CASH').reduce((s, x) => s + x.netTotal, 0);
-  const qrisTotal = paidSales.filter((s) => s.paymentMethod === 'QRIS').reduce((s, x) => s + x.netTotal, 0);
+  const { cashTotal, qrisTotal } = computePaymentBreakdown(paidSales);
   const totalCogs = paidSales.reduce((s, x) => s + x.cogsTotal, 0);
   const totalMdr = paidSales.reduce((s, x) => s + x.mdrFee, 0);
   const totalExpense = data.expenses.reduce((s, x) => s + x.amount, 0);
   const grossProfit = netSales - totalCogs;
   const umkmTax = data.showUmkmTaxEstimate ? calculateMdrFee(grossSales, 50) : 0;
   const netProfit = grossProfit - totalMdr - totalExpense - umkmTax;
+
+  const shiftBreakdownMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computePaymentBreakdown>>();
+    for (const sh of data.shifts) {
+      map.set(
+        sh.shiftId,
+        computePaymentBreakdown(data.sales.filter((s) => s.shiftId === sh.shiftId))
+      );
+    }
+    return map;
+  }, [data.shifts, data.sales]);
 
   const exportCsv = () => {
     const rows = [
@@ -180,6 +190,64 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
         </div>
       </div>
 
+      {/* Panel Total Omset Berjalan per Shift */}
+      <div className="rounded-xl border border-[#E3E6EC] bg-white p-3.5">
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <p className="text-xs font-bold text-[#141821]">Omset Berjalan Shift Aktif</p>
+          {activeShift ? (
+            <span className="rounded bg-[#EAF6F0] px-2 py-0.5 text-[10px] font-bold text-[#147D4B]">
+              OPEN • {activeShift.cashierName}
+            </span>
+          ) : (
+            <span className="rounded bg-[#F6F7F9] px-2 py-0.5 text-[10px] font-semibold text-[#646D7E]">
+              Tidak ada shift aktif
+            </span>
+          )}
+        </div>
+        {activeShift ? (
+          (() => {
+            const st = shiftBreakdownMap.get(activeShift.shiftId) || {
+              totalOmset: 0,
+              cashTotal: 0,
+              qrisTotal: 0,
+              trxCount: 0,
+            };
+            return (
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-2.5">
+                  <p className="text-[11px] text-[#646D7E]">Total Omset ({st.trxCount} trx)</p>
+                  <p className="mt-0.5 text-base font-bold text-[#141821] tabular-nums">
+                    {formatRupiah(st.totalOmset)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-2.5">
+                  <p className="text-[11px] text-[#646D7E]">Cash</p>
+                  <p className="mt-0.5 text-base font-bold text-[#147D4B] tabular-nums">
+                    {formatRupiah(st.cashTotal)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-2.5">
+                  <p className="text-[11px] text-[#646D7E]">QRIS</p>
+                  <p className="mt-0.5 text-base font-bold text-[#1E3A5F] tabular-nums">
+                    {formatRupiah(st.qrisTotal)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#E3E6EC] bg-[#FAFBFD] p-2.5">
+                  <p className="text-[11px] text-[#646D7E]">Modal Awal</p>
+                  <p className="mt-0.5 text-base font-bold text-[#3A4252] tabular-nums">
+                    {formatRupiah(activeShift.openingCash)}
+                  </p>
+                </div>
+              </div>
+            );
+          })()
+        ) : (
+          <p className="text-xs text-[#646D7E]">
+            Buka shift kasir di menu Kasir / Beranda untuk melihat total omset berjalan secara langsung.
+          </p>
+        )}
+      </div>
+
       {/* Bar Chart Proporsi Keuangan */}
       <div className="rounded-xl border border-[#E3E6EC] bg-white p-3.5">
         <p className="mb-2.5 text-xs font-semibold text-[#3A4252]">Proporsi Keuangan</p>
@@ -292,8 +360,15 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
             <p className="p-4 text-xs text-[#646D7E]">Belum ada catatan shift kasir.</p>
           ) : (
             <div className="divide-y divide-[#E3E6EC]">
-              {data.shifts.slice(0, 15).map((sh) => (
-                <div key={sh.shiftId} className="space-y-1 px-4 py-3 text-xs">
+              {data.shifts.slice(0, 15).map((sh) => {
+                const st = shiftBreakdownMap.get(sh.shiftId) || {
+                  totalOmset: 0,
+                  cashTotal: 0,
+                  qrisTotal: 0,
+                  trxCount: 0,
+                };
+                return (
+                <div key={sh.shiftId} className="space-y-1.5 px-4 py-3 text-xs">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <span
@@ -308,6 +383,11 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
                     <span className="text-[#646D7E]">
                       {new Date(sh.openedAt).toLocaleString('id-ID')}
                     </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md bg-[#FAFBFD] px-2.5 py-1.5 text-[#3A4252] tabular-nums">
+                    <span>Omset ({st.trxCount} trx): <strong className="text-[#141821]">{formatRupiah(st.totalOmset)}</strong></span>
+                    <span>Cash: <strong className="text-[#147D4B]">{formatRupiah(st.cashTotal)}</strong></span>
+                    <span>QRIS: <strong className="text-[#1E3A5F]">{formatRupiah(st.qrisTotal)}</strong></span>
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-[#3A4252] tabular-nums">
                     <span>Modal: <strong>{formatRupiah(sh.openingCash)}</strong></span>
@@ -328,7 +408,8 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
                     <p className="text-[11px] text-[#646D7E]">Catatan tutup: &ldquo;{sh.closingNote}&rdquo;</p>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
