@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Check, Database, Lock, Plus, RefreshCw, Save, Upload, UserCog, X } from 'lucide-react';
+import { Check, Database, Lock, Plus, RefreshCw, Save, Trash2, Upload, UserCog, X } from 'lucide-react';
 import { ReceiptPreview } from '../components/ReceiptPreview';
-import { canEditStoreProfile, canManageAccounts, canManageMaintainerOnly, canManageSupabase, canRemoveOwnerRole, hashPin } from '../lib/auth';
+import { canEditStoreProfile, canManageAccounts, canManageMaintainerOnly, canManageSupabase, canRemoveOwnerRole, hashPin, verifyUserPin } from '../lib/auth';
 import { computeBrandTokens } from '../lib/math';
-import { hasEnvSupabase, pushOutboxToSupabase, syncStoreConfigToSupabase, testSupabaseConnection, uploadLogoToSupabaseStorage } from '../lib/storage';
+import { hasEnvSupabase, pushOutboxToSupabase, syncStoreConfigToSupabase, testSupabaseConnection, uploadAssetToSupabaseStorage } from '../lib/storage';
 import type { AppData, AppUser, RoleId, StoreConfig, SupabaseSettings } from '../types';
 
 interface Props {
@@ -14,6 +14,7 @@ interface Props {
   onUpdateSupabase: (settings: SupabaseSettings) => void;
   onSaveUser: (user: AppUser) => void;
   onMarkOutboxSynced: (syncedIds: string[]) => void;
+  onResetAllOrders: () => Promise<{ ok: boolean; message: string }>;
 }
 
 const PRESET_COLORS = ['#7A1C2C', '#1F4E3D', '#1E3A5F', '#9A3412', '#334155', '#F59E0B', '#EAB308'];
@@ -27,6 +28,7 @@ export function PengaturanPage({
   onUpdateSupabase,
   onSaveUser,
   onMarkOutboxSynced,
+  onResetAllOrders,
 }: Props) {
   const [supaUrl, setSupaUrl] = useState(data.supabase.url);
   const [supaKey, setSupaKey] = useState(data.supabase.anonKey);
@@ -36,6 +38,14 @@ export function PengaturanPage({
   const [syncMsg, setSyncMsg] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [saveProfileMsg, setSaveProfileMsg] = useState<{ ok: boolean; message: string } | null>(null);
+  const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'qris' | null>(null);
+  const [assetMsg, setAssetMsg] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // Maintainer-only Reset All Orders state
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetPin, setResetPin] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMsg, setResetMsg] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Account Editor Modal (Owner & Maintainer)
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
@@ -62,21 +72,62 @@ export function PengaturanPage({
 
   const handleImageUpload = async (file: File | undefined, field: 'logoDataUrl' | 'qrisImageDataUrl') => {
     if (!file || !canEditProfile) return;
+    const kind: 'logo' | 'qris' = field === 'logoDataUrl' ? 'logo' : 'qris';
+    setUploadingAsset(kind);
+    setAssetMsg(null);
     const reader = new FileReader();
     reader.onload = async () => {
-      if (typeof reader.result === 'string') {
+      try {
+        if (typeof reader.result !== 'string') return;
         const next: StoreConfig = { ...data.config, [field]: reader.result };
-        if (field === 'logoDataUrl' && data.supabase.url && data.supabase.anonKey) {
-          const publicUrl = await uploadLogoToSupabaseStorage(data.supabase, file, data.config.outletId);
-          if (publicUrl) {
-            next.logoPublicUrl = publicUrl;
-            await syncStoreConfigToSupabase(data.supabase, next);
-          }
-        }
         onUpdateConfig(next);
+        if (data.supabase.url.trim() && data.supabase.anonKey.trim()) {
+          const uploaded = await uploadAssetToSupabaseStorage(data.supabase, file, data.config.outletId, kind);
+          if (uploaded.url) {
+            const withUrl: StoreConfig =
+              kind === 'logo'
+                ? { ...next, logoPublicUrl: uploaded.url }
+                : { ...next, qrisImagePublicUrl: uploaded.url };
+            onUpdateConfig(withUrl);
+            const syncRes = await syncStoreConfigToSupabase(data.supabase, withUrl);
+            setAssetMsg({
+              ok: syncRes.ok,
+              message: syncRes.ok
+                ? `${kind === 'logo' ? 'Logo toko' : 'Gambar QRIS'} berhasil diunggah & tersimpan ke Supabase.`
+                : `Upload berhasil, tapi gagal simpan config: ${syncRes.message}`,
+            });
+          } else {
+            setAssetMsg({
+              ok: false,
+              message: `Tersimpan lokal, tapi gagal upload ${kind === 'logo' ? 'logo' : 'QRIS'} ke Supabase: ${uploaded.error || 'unknown error'}`,
+            });
+          }
+        } else {
+          setAssetMsg({ ok: true, message: `${kind === 'logo' ? 'Logo toko' : 'Gambar QRIS'} tersimpan lokal.` });
+        }
+      } finally {
+        setUploadingAsset(null);
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleConfirmResetOrders = async () => {
+    if (!isMaintainer) return;
+    const check = verifyUserPin(currentUser, resetPin.trim());
+    if (!check.ok) {
+      setResetMsg({ ok: false, message: check.reason || 'PIN Maintainer tidak cocok.' });
+      return;
+    }
+    setResetBusy(true);
+    setResetMsg(null);
+    const res = await onResetAllOrders();
+    setResetBusy(false);
+    setResetPin('');
+    setResetMsg(res);
+    if (res.ok) {
+      setShowResetModal(false);
+    }
   };
 
   const handleTestSupabase = async () => {
@@ -411,17 +462,50 @@ export function PengaturanPage({
               <section className="space-y-3 rounded-xl border border-[#E3E6EC] bg-white p-4">
                 <h2 className="text-sm font-bold text-[#141821]">Logo Toko & Gambar QRIS</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-[#C5CBD6] bg-[#F6F7F9] p-4 text-center text-xs text-[#3A4252] hover:bg-[#ECEFF4]">
-                    <Upload className="h-4 w-4" />
-                    <span>{data.config.logoDataUrl ? 'Ganti Logo Toko' : 'Upload Logo Toko'}</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e.target.files?.[0], 'logoDataUrl')} />
+                  <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed border-[#C5CBD6] bg-[#F6F7F9] p-4 text-center text-xs text-[#3A4252] hover:bg-[#ECEFF4]">
+                    {data.config.logoPublicUrl || data.config.logoDataUrl ? (
+                      <img
+                        src={data.config.logoPublicUrl || data.config.logoDataUrl}
+                        alt="Logo Toko"
+                        className="h-14 w-14 rounded-md border border-[#E3E6EC] bg-white object-contain p-1"
+                      />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                    <span>
+                      {uploadingAsset === 'logo'
+                        ? 'Mengunggah Logo...'
+                        : data.config.logoPublicUrl || data.config.logoDataUrl
+                          ? 'Ganti Logo Toko'
+                          : 'Upload Logo Toko'}
+                    </span>
+                    <input type="file" accept="image/*" className="hidden" disabled={uploadingAsset !== null} onChange={(e) => handleImageUpload(e.target.files?.[0], 'logoDataUrl')} />
                   </label>
-                  <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-[#C5CBD6] bg-[#F6F7F9] p-4 text-center text-xs text-[#3A4252] hover:bg-[#ECEFF4]">
-                    <Upload className="h-4 w-4" />
-                    <span>{data.config.qrisImageDataUrl ? 'Ganti Gambar QRIS' : 'Upload Gambar QRIS'}</span>
-                    <input type="file" accept="image/*" className="hidden" onChange={(e) => handleImageUpload(e.target.files?.[0], 'qrisImageDataUrl')} />
+                  <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed border-[#C5CBD6] bg-[#F6F7F9] p-4 text-center text-xs text-[#3A4252] hover:bg-[#ECEFF4]">
+                    {data.config.qrisImagePublicUrl || data.config.qrisImageDataUrl ? (
+                      <img
+                        src={data.config.qrisImagePublicUrl || data.config.qrisImageDataUrl}
+                        alt="Gambar QRIS"
+                        className="h-14 w-14 rounded-md border border-[#E3E6EC] bg-white object-contain p-1"
+                      />
+                    ) : (
+                      <Upload className="h-4 w-4" />
+                    )}
+                    <span>
+                      {uploadingAsset === 'qris'
+                        ? 'Mengunggah QRIS...'
+                        : data.config.qrisImagePublicUrl || data.config.qrisImageDataUrl
+                          ? 'Ganti Gambar QRIS'
+                          : 'Upload Gambar QRIS'}
+                    </span>
+                    <input type="file" accept="image/*" className="hidden" disabled={uploadingAsset !== null} onChange={(e) => handleImageUpload(e.target.files?.[0], 'qrisImageDataUrl')} />
                   </label>
                 </div>
+                {assetMsg && (
+                  <p className={`text-xs font-medium ${assetMsg.ok ? 'text-[#147D4B]' : 'text-[#B42318]'}`}>
+                    {assetMsg.message}
+                  </p>
+                )}
               </section>
             </>
           )}
@@ -531,6 +615,86 @@ export function PengaturanPage({
             </div>
           )}
         </section>
+      )}
+
+      {/* Zona Testing — Reset Semua Order & Shift (Khusus Maintainer) */}
+      {isMaintainer && (
+        <section className="space-y-2.5 rounded-xl border border-[#B42318]/30 bg-[#FDECEC]/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#B42318]">Zona Testing — Reset Semua Order & Shift</h2>
+              <p className="text-[11px] text-[#646D7E]">
+                Khusus Maintainer. Menghapus semua transaksi, shift, pengeluaran, mutasi stok, operasi laci & notifikasi di Supabase dan lokal. Produk, akun & profil toko tetap aman.
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setResetPin('');
+                setResetMsg(null);
+                setShowResetModal(true);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#B42318] px-3.5 text-xs font-bold text-white hover:bg-[#911B13]"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Reset All Orders
+            </button>
+          </div>
+          {resetMsg && !showResetModal && (
+            <p className={`text-xs font-medium ${resetMsg.ok ? 'text-[#147D4B]' : 'text-[#B42318]'}`}>
+              {resetMsg.message}
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Modal Konfirmasi Reset All Orders */}
+      {showResetModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#B42318]">Konfirmasi Reset All Orders</h3>
+              <button onClick={() => setShowResetModal(false)}><X className="h-4 w-4" /></button>
+            </div>
+            <p className="text-xs text-[#3A4252]">
+              Tindakan ini akan menghapus <strong>semua transaksi ({data.sales.length})</strong>, <strong>shift ({data.shifts.length})</strong>, pengeluaran, mutasi stok, dan notifikasi untuk outlet <strong>{data.config.outletId}</strong> di Supabase maupun lokal.
+            </p>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[#3A4252]">Masukkan PIN Maintainer</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={resetPin}
+                onChange={(e) => {
+                  setResetPin(e.target.value);
+                  setResetMsg(null);
+                }}
+                placeholder="PIN 4-6 digit"
+                className="h-10 w-full rounded-md border border-[#C5CBD6] px-3 text-sm tracking-widest"
+              />
+            </div>
+            {resetMsg && (
+              <p className={`text-xs font-medium ${resetMsg.ok ? 'text-[#147D4B]' : 'text-[#B42318]'}`}>
+                {resetMsg.message}
+              </p>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                onClick={() => setShowResetModal(false)}
+                disabled={resetBusy}
+                className="h-10 flex-1 rounded-md border border-[#C5CBD6] bg-white text-xs font-semibold text-[#3A4252]"
+              >
+                Batal
+              </button>
+              <button
+                onClick={handleConfirmResetOrders}
+                disabled={resetBusy || resetPin.trim().length < 4}
+                className="h-10 flex-1 rounded-md bg-[#B42318] text-xs font-bold text-white disabled:opacity-40"
+              >
+                {resetBusy ? 'Mereset...' : 'Hapus Semua Data Test'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal Buat / Edit Akun */}

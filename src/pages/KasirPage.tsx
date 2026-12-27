@@ -940,9 +940,9 @@ export function KasirPage({
               </div>
             ) : (
               <div className="space-y-3 text-center">
-                {data.config.qrisImageDataUrl ? (
+                {data.config.qrisImagePublicUrl || data.config.qrisImageDataUrl ? (
                   <img
-                    src={data.config.qrisImageDataUrl}
+                    src={data.config.qrisImagePublicUrl || data.config.qrisImageDataUrl}
                     alt="QRIS Toko"
                     className="mx-auto max-h-56 rounded-lg border border-[#E3E6EC] object-contain"
                   />

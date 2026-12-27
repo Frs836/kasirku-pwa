@@ -30,6 +30,7 @@ export interface StoreConfig {
   brandColorHex: string;
   qrisMdrBps: number;
   qrisImageDataUrl: string;
+  qrisImagePublicUrl?: string;
   logoDataUrl: string;
   logoPublicUrl?: string;
 }

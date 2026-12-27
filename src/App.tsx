@@ -5,7 +5,7 @@ import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { CloseShiftModal, OpenShiftModal } from './components/ShiftModal';
 import { canAccessTab } from './lib/auth';
 import { computeBrandTokens, formatRupiah } from './lib/math';
-import { fetchUsersFromSupabase, loadAppData, pullAllFromSupabase, pushOutboxToSupabase, saveAppData, upsertUserToSupabase } from './lib/storage';
+import { fetchUsersFromSupabase, loadAppData, pullAllFromSupabase, pushOutboxToSupabase, resetAllOrdersInSupabase, saveAppData, upsertUserToSupabase } from './lib/storage';
 import { BerandaPage } from './pages/BerandaPage';
 import { KasirPage } from './pages/KasirPage';
 import { LaporanPage } from './pages/LaporanPage';
@@ -79,14 +79,31 @@ export function App() {
       pullAllFromSupabase({ url, anonKey }, outletId),
     ]);
     setData((prev) => {
-      const nextSales = snapshot && snapshot.sales.length > 0 ? snapshot.sales : prev.sales;
-      const nextShifts = snapshot && snapshot.shifts.length > 0 ? snapshot.shifts : prev.shifts;
-      const nextExpenses = snapshot && snapshot.expenses.length > 0 ? snapshot.expenses : prev.expenses;
-      const nextNotifs = snapshot && snapshot.notifications.length > 0 ? snapshot.notifications : prev.notifications;
+      const nextSales = snapshot ? snapshot.sales : prev.sales;
+      const nextShifts = snapshot ? snapshot.shifts : prev.shifts;
+      const nextExpenses = snapshot ? snapshot.expenses : prev.expenses;
+      const nextNotifs = snapshot ? snapshot.notifications : prev.notifications;
 
-      // Merge local unsynced sales so in-flight transactions never disappear before push completes
+      // Preserve only local sales that are still pending in outbox (unsynced)
+      const pendingSaleUuids = new Set(
+        prev.outbox.filter((o) => !o.synced && o.entityType === 'sale').map((o) => o.clientUuid)
+      );
       const remoteUuids = new Set(nextSales.map((s) => s.clientUuid));
-      const localPendingSales = prev.sales.filter((s) => !remoteUuids.has(s.clientUuid));
+      const localPendingSales = prev.sales.filter(
+        (s) => pendingSaleUuids.has(s.clientUuid) && !remoteUuids.has(s.clientUuid)
+      );
+
+      // Preserve existing local/public logo & QRIS URLs if cloud response returned empty values
+      const mergedConfig = snapshot?.configPatch
+        ? {
+            ...prev.config,
+            ...snapshot.configPatch,
+            logoPublicUrl: snapshot.configPatch.logoPublicUrl || prev.config.logoPublicUrl,
+            qrisImagePublicUrl: snapshot.configPatch.qrisImagePublicUrl || prev.config.qrisImagePublicUrl,
+            logoDataUrl: prev.config.logoDataUrl,
+            qrisImageDataUrl: prev.config.qrisImageDataUrl,
+          }
+        : prev.config;
 
       return {
         ...prev,
@@ -95,7 +112,7 @@ export function App() {
         shifts: nextShifts,
         expenses: nextExpenses,
         notifications: nextNotifs,
-        config: snapshot?.configPatch ? { ...prev.config, ...snapshot.configPatch } : prev.config,
+        config: mergedConfig,
       };
     });
   }, []);
@@ -545,6 +562,37 @@ export function App() {
     });
   };
 
+  const handleResetAllOrders = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!currentUser) return { ok: false, message: 'Sesi pengguna tidak aktif.' };
+    const res = await resetAllOrdersInSupabase(data.supabase, data.config.outletId);
+    const now = new Date().toISOString();
+    setData((prev) => ({
+      ...prev,
+      sales: [],
+      shifts: [],
+      expenses: [],
+      stockMovements: [],
+      cashDrawerOps: [],
+      notifications: [],
+      heldOrders: [],
+      outbox: [],
+      auditLogs: [
+        {
+          id: `LOG-${Date.now()}`,
+          actorUserId: currentUser.userId,
+          actorName: currentUser.displayName,
+          action: 'RESET_ALL_ORDERS',
+          entityType: 'outlet',
+          entityId: prev.config.outletId,
+          detail: res.ok ? 'Reset data testing (Supabase + lokal)' : `Reset lokal; Supabase: ${res.message}`,
+          createdAt: now,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+    return res;
+  };
+
   if (!currentUser || !activeRole) {
     return (
       <LoginPage
@@ -771,6 +819,7 @@ export function App() {
                 ),
               }))
             }
+            onResetAllOrders={handleResetAllOrders}
           />
         )}
       </main>

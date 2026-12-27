@@ -133,26 +133,30 @@ export async function testSupabaseConnection(
   }
 }
 
-/** Uploads the store logo to Supabase Storage (`store-assets`) so `/api/manifest` can serve it as the PWA icon. */
-export async function uploadLogoToSupabaseStorage(
+/** Uploads a store asset (`logo` or `qris`) to Supabase Storage (`store-assets`) so it persists across devices & PWA manifest. */
+export async function uploadAssetToSupabaseStorage(
   settings: SupabaseSettings,
   file: File,
-  outletId: string
-): Promise<string | null> {
-  if (!settings.url.trim() || !settings.anonKey.trim()) return null;
+  outletId: string,
+  kind: 'logo' | 'qris'
+): Promise<{ url: string | null; error?: string }> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) {
+    return { url: null, error: 'Supabase belum dikonfigurasi.' };
+  }
   try {
     const client = createClient(settings.url.trim(), settings.anonKey.trim());
-    const ext = file.type === 'image/png' ? 'png' : 'jpg';
-    const path = `${outletId}/logo-${Date.now()}.${ext}`;
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+    const path = `${outletId}/${kind}-${Date.now()}.${ext}`;
     const { error } = await client.storage.from('store-assets').upload(path, file, {
       upsert: true,
       contentType: file.type || 'image/jpeg',
     });
-    if (error) return null;
+    if (error) return { url: null, error: error.message };
     const { data } = client.storage.from('store-assets').getPublicUrl(path);
-    return data?.publicUrl || null;
-  } catch {
-    return null;
+    if (!data?.publicUrl) return { url: null, error: 'URL publik tidak tersedia.' };
+    return { url: data.publicUrl };
+  } catch (err) {
+    return { url: null, error: String(err) };
   }
 }
 
@@ -172,6 +176,7 @@ export async function syncStoreConfigToSupabase(
         address: config.address,
         phone: config.phone,
         logo_url: config.logoPublicUrl || '',
+        qris_image_url: config.qrisImagePublicUrl || '',
         receipt_header: config.receiptHeader,
         receipt_footer: config.receiptFooter,
         paper_width: config.paperWidth,
@@ -188,7 +193,7 @@ export async function syncStoreConfigToSupabase(
     if (error) {
       return { ok: false, message: `Cache lokal tersimpan, gagal sync Supabase: ${error.message}` };
     }
-    return { ok: true, message: 'Profil toko & logo tersimpan ke Supabase (PWA icon ikut ter-update).' };
+    return { ok: true, message: 'Profil toko, logo & QRIS tersimpan ke Supabase.' };
   } catch (err) {
     return { ok: false, message: `Cache lokal tersimpan (offline): ${String(err)}` };
   }
@@ -433,11 +438,37 @@ export async function pullAllFromSupabase(
           showProductThumbs: Boolean(cfg.show_product_thumbs),
           blindCashCount: Boolean(cfg.blind_cash_count),
           logoPublicUrl: cfg.logo_url ? String(cfg.logo_url) : undefined,
+          qrisImagePublicUrl: cfg.qris_image_url ? String(cfg.qris_image_url) : undefined,
         }
       : undefined;
 
     return { sales, shifts, expenses, notifications, configPatch };
   } catch {
     return null;
+  }
+}
+
+/** Clears test transaction/shift data for an outlet in Supabase (maintainer testing tool). Keeps config, products, and users intact. */
+export async function resetAllOrdersInSupabase(
+  settings: SupabaseSettings,
+  outletId: string
+): Promise<{ ok: boolean; message: string }> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) {
+    return { ok: false, message: 'Data lokal direset (Supabase belum dikonfigurasi).' };
+  }
+  try {
+    const client = createClient(settings.url.trim(), settings.anonKey.trim());
+    const tables = ['sales', 'shifts', 'expenses', 'stock_movements', 'cash_drawer_ops', 'notifications'];
+    const errors: string[] = [];
+    for (const table of tables) {
+      const { error } = await client.from(table).delete().eq('outlet_id', outletId);
+      if (error) errors.push(`${table}: ${error.message}`);
+    }
+    if (errors.length > 0) {
+      return { ok: false, message: `Sebagian tabel gagal direset: ${errors.join('; ')}` };
+    }
+    return { ok: true, message: 'Semua order, shift, pengeluaran & notifikasi berhasil direset di Supabase & lokal.' };
+  } catch (err) {
+    return { ok: false, message: `Gagal mereset Supabase: ${String(err)}` };
   }
 }
