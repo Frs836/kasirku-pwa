@@ -1,5 +1,17 @@
 import { createClient } from '@supabase/supabase-js';
-import type { AppData, AppUser, OutboxItem, RoleId, StoreConfig, SupabaseSettings } from '../types';
+import type {
+  AppData,
+  AppUser,
+  CartLine,
+  ExpenseRecord,
+  NotificationItem,
+  OutboxItem,
+  RoleId,
+  SaleRecord,
+  ShiftRecord,
+  StoreConfig,
+  SupabaseSettings,
+} from '../types';
 import { createSeedData } from './seed';
 
 const STORAGE_KEY = 'kasirku_pwa_data_v4';
@@ -205,8 +217,10 @@ export async function pushOutboxToSupabase(
         const { error } = await client.from('sales').upsert(
           {
             client_uuid: item.clientUuid,
+            sale_code: s.saleId || '',
+            shift_id: s.shiftId || '',
             outlet_id: outletId,
-            cashier_name: s.cashierName,
+            cashier_name: s.cashierName || '',
             customer_name: s.customerName || '',
             order_note: s.orderNote || '',
             payment_method: s.paymentMethod,
@@ -220,6 +234,7 @@ export async function pushOutboxToSupabase(
             cogs_total: s.cogsTotal,
             cash_received: s.cashReceived,
             change_given: s.changeGiven,
+            items_json: Array.isArray(s.items) ? s.items : [],
             created_at_device: s.createdAt,
           },
           { onConflict: 'client_uuid' }
@@ -230,6 +245,7 @@ export async function pushOutboxToSupabase(
         const { error } = await client.from('shifts').upsert(
           {
             client_uuid: item.clientUuid,
+            shift_code: sh.shiftId || '',
             outlet_id: outletId,
             cashier_name: sh.cashierName,
             opening_cash: sh.openingCash,
@@ -295,4 +311,133 @@ export async function pushOutboxToSupabase(
     syncedIds,
     message: `Tersinkron ${syncedIds.length}/${pending.length} antrean ke Supabase.`,
   };
+}
+
+export interface PulledCloudSnapshot {
+  sales: SaleRecord[];
+  shifts: ShiftRecord[];
+  expenses: ExpenseRecord[];
+  notifications: NotificationItem[];
+  configPatch?: Partial<StoreConfig>;
+}
+
+export async function pullAllFromSupabase(
+  settings: SupabaseSettings,
+  outletId: string
+): Promise<PulledCloudSnapshot | null> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) return null;
+  try {
+    const client = createClient(settings.url.trim(), settings.anonKey.trim());
+    const [salesRes, shiftsRes, expRes, notifRes, cfgRes] = await Promise.all([
+      client
+        .from('sales')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .order('created_at_device', { ascending: false })
+        .limit(100),
+      client
+        .from('shifts')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .order('opened_at', { ascending: false })
+        .limit(50),
+      client
+        .from('expenses')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .order('created_at_device', { ascending: false })
+        .limit(100),
+      client
+        .from('notifications')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .order('created_at', { ascending: false })
+        .limit(60),
+      client
+        .from('store_config')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .maybeSingle(),
+    ]);
+
+    const sales: SaleRecord[] = (salesRes.data || []).map((r) => ({
+      clientUuid: String(r.client_uuid),
+      saleId: String(r.sale_code || r.sale_id || String(r.client_uuid).slice(0, 8)),
+      shiftId: String(r.shift_id || ''),
+      cashierUserId: String(r.cashier_user_id || ''),
+      cashierName: String(r.cashier_name || ''),
+      customerName: r.customer_name ? String(r.customer_name) : undefined,
+      orderNote: r.order_note ? String(r.order_note) : undefined,
+      paymentMethod: r.payment_method as SaleRecord['paymentMethod'],
+      splitCashAmount: Number(r.split_cash_amount || 0) || undefined,
+      splitQrisAmount: Number(r.split_qris_amount || 0) || undefined,
+      status: r.status === 'VOID' ? 'VOID' : 'PAID',
+      grossTotal: Number(r.gross_total || 0),
+      discountTotal: Number(r.discount_total || 0),
+      netTotal: Number(r.net_total || 0),
+      mdrFee: Number(r.mdr_fee || 0),
+      cogsTotal: Number(r.cogs_total || 0),
+      cashReceived: Number(r.cash_received || 0),
+      changeGiven: Number(r.change_given || 0),
+      items: Array.isArray(r.items_json) ? (r.items_json as CartLine[]) : [],
+      createdAt: String(r.created_at_device || new Date().toISOString()),
+    }));
+
+    const shifts: ShiftRecord[] = (shiftsRes.data || []).map((r) => ({
+      shiftId: String(r.shift_code || r.client_uuid || r.shift_id),
+      cashierUserId: String(r.cashier_user_id || ''),
+      cashierName: String(r.cashier_name || ''),
+      openingCash: Number(r.opening_cash || 0),
+      openingNote: String(r.opening_note || ''),
+      expectedCash: Number(r.expected_cash || 0),
+      closingCash: r.closing_cash !== null && r.closing_cash !== undefined ? Number(r.closing_cash) : null,
+      variance: r.variance !== null && r.variance !== undefined ? Number(r.variance) : null,
+      closingNote: String(r.closing_note || ''),
+      status: r.status === 'CLOSED' ? 'CLOSED' : 'OPEN',
+      openedAt: String(r.opened_at || new Date().toISOString()),
+      closedAt: r.closed_at ? String(r.closed_at) : null,
+    }));
+
+    const expenses: ExpenseRecord[] = (expRes.data || []).map((r) => ({
+      id: String(r.client_uuid || r.expense_id),
+      shiftId: '',
+      category: String(r.category || 'Operasional'),
+      amount: Number(r.amount || 0),
+      paidFromDrawer: false,
+      note: String(r.note || ''),
+      actorName: 'Cloud',
+      createdAt: String(r.created_at_device || new Date().toISOString()),
+    }));
+
+    const notifications: NotificationItem[] = (notifRes.data || []).map((r) => ({
+      id: String(r.id),
+      category: r.category as NotificationItem['category'],
+      title: String(r.title || ''),
+      body: String(r.body || ''),
+      isRead: Boolean(r.is_read),
+      createdAt: String(r.created_at || new Date().toISOString()),
+    }));
+
+    const cfg = cfgRes.data;
+    const configPatch: Partial<StoreConfig> | undefined = cfg
+      ? {
+          storeName: String(cfg.store_name || ''),
+          address: String(cfg.address || ''),
+          phone: String(cfg.phone || ''),
+          receiptHeader: String(cfg.receipt_header || ''),
+          receiptFooter: String(cfg.receipt_footer || ''),
+          paperWidth: cfg.paper_width === '80mm' ? '80mm' : '58mm',
+          brandColorHex: String(cfg.brand_color_hex || '#7A1C2C'),
+          showLogo: Boolean(cfg.show_logo),
+          showCashierName: Boolean(cfg.show_cashier_name),
+          showProductThumbs: Boolean(cfg.show_product_thumbs),
+          blindCashCount: Boolean(cfg.blind_cash_count),
+          logoPublicUrl: cfg.logo_url ? String(cfg.logo_url) : undefined,
+        }
+      : undefined;
+
+    return { sales, shifts, expenses, notifications, configPatch };
+  } catch {
+    return null;
+  }
 }

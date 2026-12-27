@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { BarChart3, Bell, ChevronDown, Home, LogOut, Package, Settings, ShoppingCart } from 'lucide-react';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { CloseShiftModal, OpenShiftModal } from './components/ShiftModal';
 import { canAccessTab } from './lib/auth';
 import { computeBrandTokens, formatRupiah } from './lib/math';
-import { fetchUsersFromSupabase, loadAppData, saveAppData, upsertUserToSupabase } from './lib/storage';
+import { fetchUsersFromSupabase, loadAppData, pullAllFromSupabase, pushOutboxToSupabase, saveAppData, upsertUserToSupabase } from './lib/storage';
 import { BerandaPage } from './pages/BerandaPage';
 import { KasirPage } from './pages/KasirPage';
 import { LaporanPage } from './pages/LaporanPage';
@@ -70,59 +70,86 @@ export function App() {
     }
   }, [data.config.brandColorHex, data.config.storeName, data.config.logoPublicUrl, data.config.logoDataUrl]);
 
-  // Sync users & store config from Supabase on startup so login/emails/PINs are always up to date
-  useEffect(() => {
-    if (!data.supabase.url.trim() || !data.supabase.anonKey.trim()) return;
-    let active = true;
-    fetchUsersFromSupabase(data.supabase).then((remoteUsers) => {
-      if (active && remoteUsers && remoteUsers.length > 0) {
-        setData((prev) => ({ ...prev, users: remoteUsers }));
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [data.supabase.url, data.supabase.anonKey]);
+  const pushingRef = useRef(false);
 
-  // Supabase Realtime subscription for server/pg_cron notifications
+  const syncFromCloud = useCallback(async (url: string, anonKey: string, outletId: string) => {
+    if (!url.trim() || !anonKey.trim()) return;
+    const [remoteUsers, snapshot] = await Promise.all([
+      fetchUsersFromSupabase({ url, anonKey }),
+      pullAllFromSupabase({ url, anonKey }, outletId),
+    ]);
+    setData((prev) => {
+      const nextSales = snapshot && snapshot.sales.length > 0 ? snapshot.sales : prev.sales;
+      const nextShifts = snapshot && snapshot.shifts.length > 0 ? snapshot.shifts : prev.shifts;
+      const nextExpenses = snapshot && snapshot.expenses.length > 0 ? snapshot.expenses : prev.expenses;
+      const nextNotifs = snapshot && snapshot.notifications.length > 0 ? snapshot.notifications : prev.notifications;
+
+      // Merge local unsynced sales so in-flight transactions never disappear before push completes
+      const remoteUuids = new Set(nextSales.map((s) => s.clientUuid));
+      const localPendingSales = prev.sales.filter((s) => !remoteUuids.has(s.clientUuid));
+
+      return {
+        ...prev,
+        users: remoteUsers && remoteUsers.length > 0 ? remoteUsers : prev.users,
+        sales: [...localPendingSales, ...nextSales],
+        shifts: nextShifts,
+        expenses: nextExpenses,
+        notifications: nextNotifs,
+        config: snapshot?.configPatch ? { ...prev.config, ...snapshot.configPatch } : prev.config,
+      };
+    });
+  }, []);
+
+  // Initial pull on startup / Supabase config change
+  useEffect(() => {
+    void syncFromCloud(data.supabase.url, data.supabase.anonKey, data.config.outletId);
+  }, [data.supabase.url, data.supabase.anonKey, data.config.outletId, syncFromCloud]);
+
+  // Auto-push outbox whenever there are unsynced items
+  useEffect(() => {
+    const hasPending = data.outbox.some((o) => !o.synced);
+    if (!hasPending || !data.supabase.url.trim() || !data.supabase.anonKey.trim() || pushingRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      pushingRef.current = true;
+      try {
+        const res = await pushOutboxToSupabase(data.supabase, data.config.outletId, data.outbox);
+        if (res.syncedIds.length > 0) {
+          setData((prev) => ({
+            ...prev,
+            outbox: prev.outbox.map((o) =>
+              res.syncedIds.includes(o.clientUuid) ? { ...o, synced: true } : o
+            ),
+          }));
+        }
+      } finally {
+        pushingRef.current = false;
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [data.outbox, data.supabase, data.config.outletId]);
+
+  // Supabase Realtime subscription for live cross-device sync (sales, shifts, expenses, config, notifications)
   useEffect(() => {
     if (!data.supabase.url.trim() || !data.supabase.anonKey.trim()) return;
     const client = createClient(data.supabase.url.trim(), data.supabase.anonKey.trim());
+    const triggerPull = () => {
+      void syncFromCloud(data.supabase.url, data.supabase.anonKey, data.config.outletId);
+    };
     const channel = client
-      .channel('kasirku-notifications')
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'notifications' },
-        (payload) => {
-          const row = payload.new as {
-            id?: string;
-            category?: NotificationItem['category'];
-            title?: string;
-            body?: string;
-            is_read?: boolean;
-            created_at?: string;
-          };
-          if (!row.title) return;
-          const item: NotificationItem = {
-            id: row.id || `NOTIF-${Date.now()}`,
-            category: row.category || 'SALE',
-            title: row.title,
-            body: row.body || '',
-            isRead: Boolean(row.is_read),
-            createdAt: row.created_at || new Date().toISOString(),
-          };
-          setData((prev) => {
-            if (prev.notifications.some((n) => n.id === item.id)) return prev;
-            return { ...prev, notifications: [item, ...prev.notifications].slice(0, 100) };
-          });
-        }
-      )
+      .channel('kasirku-live-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, triggerPull)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shifts' }, triggerPull)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, triggerPull)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'store_config' }, triggerPull)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, triggerPull)
       .subscribe();
 
     return () => {
       void client.removeChannel(channel);
     };
-  }, [data.supabase.url, data.supabase.anonKey]);
+  }, [data.supabase.url, data.supabase.anonKey, data.config.outletId, syncFromCloud]);
 
   const currentUser = data.users.find((u) => u.userId === data.activeUserId && u.isActive) || null;
   const activeRole: RoleId | null =
