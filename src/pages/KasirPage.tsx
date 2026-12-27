@@ -59,6 +59,9 @@ export function KasirPage({
   const [selectedCategory, setSelectedCategory] = useState('Semua');
   const [isGrid, setIsGrid] = useState(true);
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [discountInput, setDiscountInput] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [orderNote, setOrderNote] = useState('');
   const [showCartSheet, setShowCartSheet] = useState(false);
   const [showHeldModal, setShowHeldModal] = useState(false);
   const [showHoldLabelModal, setShowHoldLabelModal] = useState(false);
@@ -96,7 +99,12 @@ export function KasirPage({
   }, [data.products, query, selectedCategory]);
 
   const cartCount = cart.reduce((s, l) => s + l.qtyUnit, 0);
-  const cartTotal = cart.reduce((s, l) => s + l.qtyUnit * l.sellPriceUnit, 0);
+  const cartGross = cart.reduce((s, l) => s + l.qtyUnit * l.sellPriceUnit, 0);
+  const cartDiscount = Math.min(
+    cartGross,
+    Math.max(0, parseInt(discountInput.replace(/[^0-9]/g, ''), 10) || 0)
+  );
+  const cartTotal = Math.max(0, cartGross - cartDiscount);
 
   const qtyForProduct = (productId: string) =>
     cart.filter((l) => l.productId === productId).reduce((s, l) => s + l.qtyUnit, 0);
@@ -222,9 +230,12 @@ export function KasirPage({
       shiftId: activeShift.shiftId,
       cashierUserId: currentUser.userId,
       cashierName: currentUser.displayName,
+      customerName: customerName.trim() || undefined,
+      orderNote: orderNote.trim() || undefined,
       paymentMethod: payMethod,
       status: 'PAID',
-      grossTotal: cartTotal,
+      grossTotal: cartGross,
+      discountTotal: cartDiscount,
       netTotal: cartTotal,
       mdrFee,
       cogsTotal,
@@ -235,6 +246,9 @@ export function KasirPage({
     };
     onCompleteSale(sale);
     setCart([]);
+    setDiscountInput('');
+    setCustomerName('');
+    setOrderNote('');
     setShowPayModal(false);
     setShowCartSheet(false);
     setDoneSale(sale);
@@ -427,11 +441,26 @@ export function KasirPage({
                       borderColor: q > 0 ? 'var(--brand)' : '#E3E6EC',
                     }}
                   >
-                    <div className="pr-7">
-                      <p className="line-clamp-2 text-xs font-semibold leading-snug text-[#141821]">{p.name}</p>
-                      <p className={`mt-0.5 text-[10px] ${low ? 'text-[#A15C07]' : 'text-[#646D7E]'}`}>
-                        Stok {p.currentStockBase} {p.baseUnit}
-                      </p>
+                    <div className="flex items-start gap-2 pr-2">
+                      {data.config.showProductThumbs && (
+                        p.imageDataUrl ? (
+                          <img
+                            src={p.imageDataUrl}
+                            alt={p.name}
+                            className="h-9 w-9 shrink-0 rounded-lg border border-[#E3E6EC] object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-[#F6F7F9] text-xs font-bold text-[#3A4252]">
+                            {p.name.charAt(0).toUpperCase()}
+                          </div>
+                        )
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-xs font-semibold leading-snug text-[#141821]">{p.name}</p>
+                        <p className={`mt-0.5 text-[10px] ${low ? 'text-[#A15C07]' : 'text-[#646D7E]'}`}>
+                          Stok {p.currentStockBase} {p.baseUnit}
+                        </p>
+                      </div>
                     </div>
                     <div className="flex items-center justify-between">
                       <p className="text-[13px] font-bold text-[#141821] tabular-nums">
@@ -458,9 +487,17 @@ export function KasirPage({
                     style={{ backgroundColor: q > 0 ? 'var(--brand-tint)' : '#FFFFFF' }}
                   >
                     {data.config.showProductThumbs && (
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-[#F6F7F9] text-xs font-bold text-[#3A4252]">
-                        {p.name.charAt(0).toUpperCase()}
-                      </div>
+                      p.imageDataUrl ? (
+                        <img
+                          src={p.imageDataUrl}
+                          alt={p.name}
+                          className="h-8 w-8 shrink-0 rounded-lg border border-[#E3E6EC] object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E3E6EC] bg-[#F6F7F9] text-xs font-bold text-[#3A4252]">
+                          {p.name.charAt(0).toUpperCase()}
+                        </div>
+                      )
                     )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-[#141821]">{p.name}</p>
@@ -531,11 +568,40 @@ export function KasirPage({
           )}
         </div>
 
-        <div className="space-y-2.5 border-t border-[#E3E6EC] bg-[#FAFBFD] p-4">
+        <div className="space-y-2 border-t border-[#E3E6EC] bg-[#FAFBFD] p-4">
+          {cart.length > 0 && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Pelanggan (opsional)"
+                className="h-8 rounded-md border border-[#E3E6EC] bg-white px-2 text-xs"
+              />
+              <input
+                type="number"
+                value={discountInput}
+                onChange={(e) => setDiscountInput(e.target.value)}
+                placeholder="Diskon (Rp)"
+                className="h-8 rounded-md border border-[#E3E6EC] bg-white px-2 text-xs tabular-nums"
+              />
+              <input
+                value={orderNote}
+                onChange={(e) => setOrderNote(e.target.value)}
+                placeholder="Catatan pesanan (opsional)"
+                className="col-span-2 h-8 rounded-md border border-[#E3E6EC] bg-white px-2 text-xs"
+              />
+            </div>
+          )}
           <div className="flex items-center justify-between text-xs text-[#646D7E]">
             <span>Subtotal ({cartCount} item)</span>
-            <span className="font-semibold text-[#141821] tabular-nums">{formatRupiah(cartTotal)}</span>
+            <span className="font-semibold text-[#141821] tabular-nums">{formatRupiah(cartGross)}</span>
           </div>
+          {cartDiscount > 0 && (
+            <div className="flex items-center justify-between text-xs text-[#B42318]">
+              <span>Diskon</span>
+              <span className="font-semibold tabular-nums">-{formatRupiah(cartDiscount)}</span>
+            </div>
+          )}
           <div className="flex items-center justify-between text-base font-extrabold text-[#141821]">
             <span>Total</span>
             <span className="tabular-nums">{formatRupiah(cartTotal)}</span>

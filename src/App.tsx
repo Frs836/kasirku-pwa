@@ -285,6 +285,13 @@ export function App() {
     setData((prev) => ({ ...prev, products: [product, ...prev.products] }));
   };
 
+  const handleUpdateProduct = (product: Product) => {
+    setData((prev) => ({
+      ...prev,
+      products: prev.products.map((p) => (p.productId === product.productId ? product : p)),
+    }));
+  };
+
   const handleRestock = (productId: string, qtyBaseDelta: number, unitCostBase: number, note: string) => {
     if (!currentUser) return;
     setData((prev) => {
@@ -576,6 +583,7 @@ export function App() {
             data={data}
             activeRole={activeRole}
             onAddProduct={handleAddProduct}
+            onUpdateProduct={handleUpdateProduct}
             onRestock={handleRestock}
             onOpname={handleOpname}
           />

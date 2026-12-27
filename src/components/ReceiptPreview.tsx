@@ -35,17 +35,27 @@ export function ReceiptPreview({ config, cashierName, sale }: Props) {
   ];
 
   if (sale && sale.items.length > 0) {
+    if (sale.customerName) {
+      lines.push(`Pelanggan: ${sale.customerName.slice(0, cols - 11)}`);
+    }
     for (const it of sale.items) {
       lines.push(it.productName.slice(0, cols));
       lines.push(lr(`  ${it.qtyUnit} ${it.unitName} x ${formatRupiah(it.sellPriceUnit)}`, formatRupiah(it.qtyUnit * it.sellPriceUnit)));
     }
     lines.push(sep);
+    if ((sale.discountTotal ?? 0) > 0) {
+      lines.push(lr('SUBTOTAL', formatRupiah(sale.grossTotal)));
+      lines.push(lr('DISKON', `-${formatRupiah(sale.discountTotal ?? 0)}`));
+    }
     lines.push(lr('TOTAL', formatRupiah(sale.netTotal)));
     if (sale.paymentMethod === 'CASH') {
       lines.push(lr('TUNAI', formatRupiah(sale.cashReceived)));
       lines.push(lr('KEMBALI', formatRupiah(sale.changeGiven)));
     } else {
       lines.push(lr('QRIS', formatRupiah(sale.netTotal)));
+    }
+    if (sale.orderNote) {
+      lines.push(`Cat: ${sale.orderNote.slice(0, cols - 5)}`);
     }
   } else {
     lines.push(lr('Indomie Goreng 2 pcs', formatRupiah(7000)));

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronUp, Plus, Printer, RotateCcw, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Download, Plus, Printer, RotateCcw, X } from 'lucide-react';
 import { ReceiptPreview } from '../components/ReceiptPreview';
 import { verifyUserPin } from '../lib/auth';
 import { calculateMdrFee, formatRupiah } from '../lib/math';
@@ -23,6 +23,7 @@ const EXPENSE_CATEGORIES = [
 ];
 
 export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }: Props) {
+  const [period, setPeriod] = useState<'today' | '7d' | '30d' | 'all'>('all');
   const [expCategory, setExpCategory] = useState(EXPENSE_CATEGORIES[0]);
   const [expNote, setExpNote] = useState('');
   const [expAmount, setExpAmount] = useState('');
@@ -36,15 +37,55 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
   const [ownerPin, setOwnerPin] = useState('');
   const [voidError, setVoidError] = useState('');
 
-  const paidSales = data.sales.filter((s) => s.status === 'PAID');
+  const periodFilteredSales = useMemo(() => {
+    if (period === 'all') return data.sales;
+    const now = Date.now();
+    const todayKey = new Date().toISOString().slice(0, 10);
+    return data.sales.filter((s) => {
+      if (period === 'today') return s.createdAt.startsWith(todayKey);
+      const ageDays = (now - new Date(s.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+      return period === '7d' ? ageDays <= 7 : ageDays <= 30;
+    });
+  }, [data.sales, period]);
+
+  const paidSales = periodFilteredSales.filter((s) => s.status === 'PAID');
   const grossSales = paidSales.reduce((s, x) => s + x.grossTotal, 0);
   const netSales = paidSales.reduce((s, x) => s + x.netTotal, 0);
+  const cashTotal = paidSales.filter((s) => s.paymentMethod === 'CASH').reduce((s, x) => s + x.netTotal, 0);
+  const qrisTotal = paidSales.filter((s) => s.paymentMethod === 'QRIS').reduce((s, x) => s + x.netTotal, 0);
   const totalCogs = paidSales.reduce((s, x) => s + x.cogsTotal, 0);
   const totalMdr = paidSales.reduce((s, x) => s + x.mdrFee, 0);
   const totalExpense = data.expenses.reduce((s, x) => s + x.amount, 0);
   const grossProfit = netSales - totalCogs;
   const umkmTax = data.showUmkmTaxEstimate ? calculateMdrFee(grossSales, 50) : 0;
   const netProfit = grossProfit - totalMdr - totalExpense - umkmTax;
+
+  const exportCsv = () => {
+    const rows = [
+      ['Sale ID', 'Tanggal', 'Kasir', 'Pelanggan', 'Metode', 'Status', 'Omzet Kotor', 'Diskon', 'Omzet Bersih', 'HPP', 'MDR QRIS'],
+      ...periodFilteredSales.map((s) => [
+        s.saleId,
+        s.createdAt,
+        s.cashierName,
+        s.customerName || '',
+        s.paymentMethod,
+        s.status,
+        String(s.grossTotal),
+        String(s.discountTotal ?? 0),
+        String(s.netTotal),
+        String(s.cogsTotal),
+        String(s.mdrFee),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `laporan-kasirku-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const maxBar = Math.max(1, grossSales);
 
@@ -91,9 +132,52 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
 
   return (
     <div className="mx-auto max-w-4xl space-y-5 p-4 pb-24 md:pb-8">
-      <div>
-        <h1 className="text-lg font-bold text-[#141821]">Laporan Keuangan & Detail Order</h1>
-        <p className="text-xs text-[#646D7E]">Laba rugi berbasis HPP snapshot, detail stok keluar per order, dan rekonsiliasi shift.</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold text-[#141821]">Laporan Keuangan & Detail Order</h1>
+          <p className="text-xs text-[#646D7E]">Laba rugi berbasis HPP snapshot, detail stok keluar per order, dan rekonsiliasi shift.</p>
+        </div>
+        <button
+          onClick={exportCsv}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#C5CBD6] bg-white px-3 text-xs font-semibold text-[#141821] hover:bg-[#F6F7F9]"
+        >
+          <Download className="h-3.5 w-3.5" /> Export CSV
+        </button>
+      </div>
+
+      {/* Filter Periode */}
+      <div className="flex flex-wrap gap-1.5">
+        {[
+          { id: 'today' as const, label: 'Hari Ini' },
+          { id: '7d' as const, label: '7 Hari' },
+          { id: '30d' as const, label: '30 Hari' },
+          { id: 'all' as const, label: 'Semua' },
+        ].map((p) => (
+          <button
+            key={p.id}
+            onClick={() => setPeriod(p.id)}
+            className="rounded-full px-3 py-1 text-xs font-semibold transition"
+            style={
+              period === p.id
+                ? { backgroundColor: 'var(--brand)', color: 'var(--brand-on)' }
+                : { backgroundColor: '#FFFFFF', color: '#3A4252', border: '1px solid #E3E6EC' }
+            }
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Metode Pembayaran Breakdown */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="rounded-xl border border-[#E3E6EC] bg-white p-3.5">
+          <p className="text-xs text-[#646D7E]">Pembayaran Tunai</p>
+          <p className="mt-1 text-lg font-bold text-[#141821] tabular-nums">{formatRupiah(cashTotal)}</p>
+        </div>
+        <div className="rounded-xl border border-[#E3E6EC] bg-white p-3.5">
+          <p className="text-xs text-[#646D7E]">Pembayaran QRIS</p>
+          <p className="mt-1 text-lg font-bold text-[#141821] tabular-nums">{formatRupiah(qrisTotal)}</p>
+        </div>
       </div>
 
       {/* Bar Chart Proporsi Keuangan */}
@@ -253,14 +337,14 @@ export function LaporanPage({ data, onAddExpense, onToggleUmkmTax, onVoidSale }:
       {/* Riwayat Transaksi dengan Detail Order Dropdown */}
       <div>
         <h2 className="mb-2 text-sm font-bold text-[#141821]">
-          Riwayat Transaksi & Detail Order ({data.sales.length})
+          Riwayat Transaksi & Detail Order ({periodFilteredSales.length})
         </h2>
         <div className="overflow-hidden rounded-xl border border-[#E3E6EC] bg-white">
-          {data.sales.length === 0 ? (
-            <p className="p-4 text-xs text-[#646D7E]">Belum ada transaksi tercatat.</p>
+          {periodFilteredSales.length === 0 ? (
+            <p className="p-4 text-xs text-[#646D7E]">Belum ada transaksi pada periode ini.</p>
           ) : (
             <div className="divide-y divide-[#E3E6EC]">
-              {data.sales.slice(0, 40).map((s) => {
+              {periodFilteredSales.slice(0, 40).map((s) => {
                 const isOpen = expandedSaleId === s.saleId;
                 const totalItemsBase = s.items.reduce((sum, it) => sum + it.qtyUnit * it.conversionToBase, 0);
                 return (

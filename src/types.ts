@@ -48,6 +48,7 @@ export interface Product {
   currentStockBase: number;
   wacCostBase: number; // integer Rupiah per base_unit
   minStockBase: number;
+  imageDataUrl?: string;
   units: ProductUnit[];
 }
 
@@ -91,9 +92,12 @@ export interface SaleRecord {
   shiftId: string;
   cashierUserId: string;
   cashierName: string;
+  customerName?: string;
+  orderNote?: string;
   paymentMethod: PaymentMethod;
   status: 'PAID' | 'VOID';
   grossTotal: number;
+  discountTotal?: number;
   netTotal: number;
   mdrFee: number;
   cogsTotal: number;
