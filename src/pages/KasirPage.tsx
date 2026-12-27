@@ -56,6 +56,8 @@ export function KasirPage({
   onDeleteHeldOrder,
 }: Props) {
   const [query, setQuery] = useState('');
+  const [scanQty, setScanQty] = useState(1);
+  const [mobileCartExpanded, setMobileCartExpanded] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState('Semua');
   const [isGrid, setIsGrid] = useState(true);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -110,18 +112,19 @@ export function KasirPage({
     cart.filter((l) => l.productId === productId).reduce((s, l) => s + l.qtyUnit, 0);
 
   const addProduct = useCallback(
-    (product: Product, unit?: ProductUnit) => {
+    (product: Product, unit?: ProductUnit, addQty = 1) => {
       if (!activeShift) {
         showToast(false, 'Buka shift kasir dulu sebelum menambahkan pesanan.');
         return;
       }
+      const qtyToAdd = Math.max(1, Math.trunc(addQty));
       const chosen = unit || product.units.find((u) => u.isDefault) || product.units[0];
       if (!chosen) return;
       setCart((prev) => {
         const idx = prev.findIndex((l) => l.productId === product.productId && l.unitId === chosen.unitId);
         if (idx !== -1) {
           const next = [...prev];
-          next[idx] = { ...next[idx], qtyUnit: next[idx].qtyUnit + 1 };
+          next[idx] = { ...next[idx], qtyUnit: next[idx].qtyUnit + qtyToAdd };
           return next;
         }
         return [
@@ -133,7 +136,7 @@ export function KasirPage({
             unitName: chosen.unitName,
             conversionToBase: chosen.conversionToBase,
             sellPriceUnit: chosen.sellPrice,
-            qtyUnit: 1,
+            qtyUnit: qtyToAdd,
             wacSnapshotBase: product.wacCostBase,
           },
         ];
@@ -143,20 +146,30 @@ export function KasirPage({
   );
 
   const handleBarcodeResolved = useCallback(
-    (rawCode: string) => {
-      const code = rawCode.trim();
-      if (!code) return;
+    (rawCode: string, cameraMultiplier?: number) => {
+      var trimmed = rawCode.trim();
+      if (!trimmed) return;
+      var qty = cameraMultiplier ?? scanQty;
+
+      // Support HID / manual shortcut like "3*089686010947"
+      const starMatch = /^(\d+)\*(.+)$/.exec(trimmed);
+      if (starMatch) {
+        qty = Math.max(1, parseInt(starMatch[1], 10) || 1);
+        trimmed = starMatch[2].trim();
+      }
+
       for (const p of data.products) {
-        const matchedUnit = p.units.find((u) => u.barcode && u.barcode === code);
+        const matchedUnit = p.units.find((u) => u.barcode && u.barcode === trimmed);
         if (matchedUnit) {
-          addProduct(p, matchedUnit);
-          showToast(true, `Ditambahkan: ${p.name} (${matchedUnit.unitName})`);
+          addProduct(p, matchedUnit, qty);
+          setScanQty(1);
+          showToast(true, `Ditambahkan: ${qty}x ${p.name} (${matchedUnit.unitName})`);
           return;
         }
       }
-      showToast(false, `Barcode "${code}" tidak ditemukan.`);
+      showToast(false, `Barcode "${trimmed}" tidak ditemukan.`);
     },
-    [data.products, addProduct, showToast]
+    [data.products, addProduct, showToast, scanQty]
   );
 
   useHidBarcodeScanner({
@@ -289,7 +302,19 @@ export function KasirPage({
               >
                 <Minus className="h-3 w-3" />
               </button>
-              <span className="w-5 text-center text-xs font-bold tabular-nums">{line.qtyUnit}</span>
+              <input
+                type="number"
+                min={1}
+                value={line.qtyUnit}
+                onChange={(e) => {
+                  const val = parseInt(e.target.value, 10);
+                  if (Number.isFinite(val) && val > 0) {
+                    updateQty(i, val);
+                  }
+                }}
+                aria-label={`Jumlah ${line.productName}`}
+                className="h-7 w-10 rounded border border-[#E3E6EC] bg-white text-center text-xs font-bold tabular-nums outline-none focus:border-[var(--brand)]"
+              />
               <button
                 onClick={() => updateQty(i, line.qtyUnit + 1)}
                 className="flex h-7 w-7 items-center justify-center rounded border border-[#C5CBD6] bg-white"
@@ -392,24 +417,44 @@ export function KasirPage({
             </button>
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-            {categories.map((cat) => {
-              const active = selectedCategory === cat;
-              return (
+          <div className="flex items-center justify-between gap-2 overflow-x-auto pb-0.5">
+            <div className="flex gap-1.5">
+              {categories.map((cat) => {
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className="shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition"
+                    style={
+                      active
+                        ? { backgroundColor: 'var(--brand)', color: 'var(--brand-on)' }
+                        : { backgroundColor: '#F6F7F9', color: '#3A4252' }
+                    }
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex shrink-0 items-center gap-1 rounded-md border border-[#E3E6EC] bg-[#FAFBFD] px-1.5 py-0.5">
+              <span className="text-[10px] font-semibold text-[#646D7E]">Qty Scan:</span>
+              {[1, 2, 3, 5, 10].map((m) => (
                 <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className="shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition"
+                  key={m}
+                  type="button"
+                  onClick={() => setScanQty(m)}
+                  className="rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums"
                   style={
-                    active
+                    scanQty === m
                       ? { backgroundColor: 'var(--brand)', color: 'var(--brand-on)' }
-                      : { backgroundColor: '#F6F7F9', color: '#3A4252' }
+                      : { color: '#3A4252' }
                   }
                 >
-                  {cat}
+                  &times;{m}
                 </button>
-              );
-            })}
+              ))}
+            </div>
           </div>
         </div>
 
@@ -625,33 +670,53 @@ export function KasirPage({
         </div>
       </aside>
 
-      {/* MOBILE Sticky Bottom Cart Bar */}
-      <div className="fixed bottom-16 left-0 right-0 z-20 border-t border-[#E3E6EC] bg-white px-3 py-2 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] md:left-60 lg:hidden">
-        <div className="flex items-center justify-between gap-2">
+      {/* MOBILE Always-Visible Active Cart + Sticky Bottom Cart Bar */}
+      <div className="fixed bottom-16 left-0 right-0 z-20 border-t border-[#E3E6EC] bg-white shadow-[0_-4px_14px_rgba(0,0,0,0.08)] md:left-60 lg:hidden">
+        {cart.length > 0 && mobileCartExpanded && (
+          <div className="max-h-40 overflow-y-auto border-b border-[#E3E6EC] bg-[#FAFBFD] px-3 py-1">
+            {renderCartItems()}
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
           <button
-            onClick={() => cart.length > 0 && setShowCartSheet(true)}
+            onClick={() =>
+              cart.length > 0
+                ? setMobileCartExpanded((v) => !v)
+                : undefined
+            }
+            onDoubleClick={() => cart.length > 0 && setShowCartSheet(true)}
             className="min-w-0 flex-1 text-left"
           >
             <p className="text-[11px] text-[#646D7E]">
-              {cart.length > 0 ? `${cartCount} item • ketuk lihat detail` : 'Keranjang kosong'}
+              {cart.length > 0
+                ? `${cartCount} item • ${mobileCartExpanded ? 'ketuk sembunyikan' : 'ketuk lihat isi'}`
+                : 'Keranjang kosong'}
             </p>
             <p className="text-lg font-bold leading-tight text-[#141821] tabular-nums">
               {formatRupiah(cartTotal)}
             </p>
           </button>
           {cart.length > 0 && (
-            <button
-              onClick={() => setShowHoldLabelModal(true)}
-              className="inline-flex h-11 items-center gap-1 rounded-lg border border-[#C5CBD6] bg-white px-3 text-xs font-semibold text-[#3A4252]"
-            >
-              <PauseCircle className="h-4 w-4 text-[#A15C07]" />
-              Tahan
-            </button>
+            <>
+              <button
+                onClick={() => setShowCartSheet(true)}
+                className="inline-flex h-10 items-center rounded-lg border border-[#E3E6EC] bg-[#F6F7F9] px-2.5 text-[11px] font-semibold text-[#3A4252]"
+              >
+                Diskon
+              </button>
+              <button
+                onClick={() => setShowHoldLabelModal(true)}
+                className="inline-flex h-10 items-center gap-1 rounded-lg border border-[#C5CBD6] bg-white px-2.5 text-xs font-semibold text-[#3A4252]"
+              >
+                <PauseCircle className="h-4 w-4 text-[#A15C07]" />
+                Tahan
+              </button>
+            </>
           )}
           <button
             disabled={cart.length === 0}
             onClick={openPayment}
-            className="h-11 rounded-lg bg-[#F59E0B] px-5 text-sm font-bold text-[#141821] transition disabled:opacity-40"
+            className="h-10 rounded-lg bg-[#F59E0B] px-5 text-sm font-bold text-[#141821] transition disabled:opacity-40"
           >
             Bayar
           </button>
@@ -857,6 +922,7 @@ export function KasirPage({
       {showScanner && (
         <BarcodeScannerModal
           title="Scan Barcode Produk (Kasir)"
+          consensusFrames={2}
           onDetected={handleBarcodeResolved}
           onClose={() => setShowScanner(false)}
         />

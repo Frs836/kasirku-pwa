@@ -559,6 +559,8 @@ export function StokPage({
       {showScanForForm && (
         <BarcodeScannerModal
           title="Scan Barcode Produk"
+          requireConfirm={true}
+          consensusFrames={3}
           onDetected={(code) => setBarcode(code)}
           onClose={() => setShowScanForForm(false)}
         />
