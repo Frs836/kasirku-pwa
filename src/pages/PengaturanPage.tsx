@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Check, Database, Lock, Plus, RefreshCw, Save, Upload, UserCog, X } from 'lucide-react';
 import { ReceiptPreview } from '../components/ReceiptPreview';
-import { canEditStoreProfile, canManageAccounts, canManageSupabase, canRemoveOwnerRole, hashPin } from '../lib/auth';
+import { canEditStoreProfile, canManageAccounts, canManageMaintainerOnly, canManageSupabase, canRemoveOwnerRole, hashPin } from '../lib/auth';
 import { computeBrandTokens } from '../lib/math';
-import { hasEnvSupabase, pushOutboxToSupabase, syncStoreConfigToSupabase, testSupabaseConnection } from '../lib/storage';
+import { hasEnvSupabase, pushOutboxToSupabase, syncStoreConfigToSupabase, testSupabaseConnection, uploadLogoToSupabaseStorage } from '../lib/storage';
 import type { AppData, AppUser, RoleId, StoreConfig, SupabaseSettings } from '../types';
 
 interface Props {
@@ -50,16 +50,25 @@ export function PengaturanPage({
   const envLocked = hasEnvSupabase();
   const canEditProfile = canEditStoreProfile(activeRole);
   const canManageUsers = canManageAccounts(activeRole);
+  const isMaintainer = canManageMaintainerOnly(activeRole);
   const canTouchSupabase = canManageSupabase(activeRole);
   const tokens = computeBrandTokens(data.config.brandColorHex);
   const pendingCount = data.outbox.filter((o) => !o.synced).length;
 
-  const handleImageUpload = (file: File | undefined, field: 'logoDataUrl' | 'qrisImageDataUrl') => {
+  const handleImageUpload = async (file: File | undefined, field: 'logoDataUrl' | 'qrisImageDataUrl') => {
     if (!file || !canEditProfile) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        onUpdateConfig({ ...data.config, [field]: reader.result });
+        const next: StoreConfig = { ...data.config, [field]: reader.result };
+        if (field === 'logoDataUrl' && data.supabase.url && data.supabase.anonKey) {
+          const publicUrl = await uploadLogoToSupabaseStorage(data.supabase, file, data.config.outletId);
+          if (publicUrl) {
+            next.logoPublicUrl = publicUrl;
+            await syncStoreConfigToSupabase(data.supabase, next);
+          }
+        }
+        onUpdateConfig(next);
       }
     };
     reader.readAsDataURL(file);
@@ -96,6 +105,7 @@ export function PengaturanPage({
     setEditingUser({
       userId: `USR-${Date.now()}`,
       username: '',
+      email: '',
       displayName: '',
       pinSalt: `salt-${Date.now()}`,
       pinHash: '',
@@ -133,6 +143,10 @@ export function PengaturanPage({
       setUError('Pilih minimal 1 role.');
       return;
     }
+    if (!isMaintainer && (uRoles.includes('maintainer') || editingUser.roles.includes('maintainer'))) {
+      setUError('Hanya Maintainer yang boleh membuat atau mengubah role Maintainer.');
+      return;
+    }
     if (isNewUser && uPin.trim().length < 4) {
       setUError('PIN minimal 4 digit untuk akun baru.');
       return;
@@ -158,6 +172,7 @@ export function PengaturanPage({
     onSaveUser({
       ...editingUser,
       username: uname,
+      email: editingUser.email || `${uname}@toko.local`,
       displayName: dname,
       pinHash: nextPinHash,
       roles: uRoles,
@@ -281,6 +296,10 @@ export function PengaturanPage({
                   <label className="flex items-center gap-1.5">
                     <input type="checkbox" checked={data.config.showProductThumbs} onChange={(e) => onUpdateConfig({ ...data.config, showProductThumbs: e.target.checked })} />
                     Thumbnail di list kasir
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={data.config.blindCashCount} onChange={(e) => onUpdateConfig({ ...data.config, blindCashCount: e.target.checked })} />
+                    Blind Cash Count saat tutup shift
                   </label>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">

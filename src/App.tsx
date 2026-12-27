@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, ChevronDown, Home, LogOut, Package, Settings, ShoppingCart } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
+import { BarChart3, Bell, ChevronDown, Home, LogOut, Package, Settings, ShoppingCart } from 'lucide-react';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { CloseShiftModal, OpenShiftModal } from './components/ShiftModal';
 import { canAccessTab } from './lib/auth';
-import { computeBrandTokens } from './lib/math';
+import { computeBrandTokens, formatRupiah } from './lib/math';
 import { loadAppData, saveAppData } from './lib/storage';
 import { BerandaPage } from './pages/BerandaPage';
 import { KasirPage } from './pages/KasirPage';
@@ -15,6 +17,7 @@ import type {
   AppUser,
   CartLine,
   ExpenseRecord,
+  NotificationItem,
   Product,
   RoleId,
   SaleRecord,
@@ -37,12 +40,14 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabId>('beranda');
   const [showOpenShift, setShowOpenShift] = useState(false);
   const [showCloseShift, setShowCloseShift] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
   const [showRoleMenu, setShowRoleMenu] = useState(false);
 
   useEffect(() => {
     saveAppData(data);
   }, [data]);
 
+  // Dynamic white-label branding: theme colors, page title, favicon, and apple-touch-icon
   useEffect(() => {
     const tokens = computeBrandTokens(data.config.brandColorHex);
     const root = document.documentElement;
@@ -51,9 +56,59 @@ export function App() {
     root.style.setProperty('--brand-dark', tokens.dark);
     root.style.setProperty('--brand-tint', tokens.tint);
     root.style.setProperty('--brand-on', tokens.onPrimary);
+
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', tokens.primary);
-  }, [data.config.brandColorHex]);
+
+    document.title = data.config.storeName || 'POS & Laporan Toko';
+    const logoSrc = data.config.logoPublicUrl || data.config.logoDataUrl;
+    if (logoSrc) {
+      const favicon = document.getElementById('app-favicon') as HTMLLinkElement | null;
+      const appleIcon = document.getElementById('app-apple-icon') as HTMLLinkElement | null;
+      if (favicon) favicon.href = logoSrc;
+      if (appleIcon) appleIcon.href = logoSrc;
+    }
+  }, [data.config.brandColorHex, data.config.storeName, data.config.logoPublicUrl, data.config.logoDataUrl]);
+
+  // Supabase Realtime subscription for server/pg_cron notifications
+  useEffect(() => {
+    if (!data.supabase.url.trim() || !data.supabase.anonKey.trim()) return;
+    const client = createClient(data.supabase.url.trim(), data.supabase.anonKey.trim());
+    const channel = client
+      .channel('kasirku-notifications')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications' },
+        (payload) => {
+          const row = payload.new as {
+            id?: string;
+            category?: NotificationItem['category'];
+            title?: string;
+            body?: string;
+            is_read?: boolean;
+            created_at?: string;
+          };
+          if (!row.title) return;
+          const item: NotificationItem = {
+            id: row.id || `NOTIF-${Date.now()}`,
+            category: row.category || 'SALE',
+            title: row.title,
+            body: row.body || '',
+            isRead: Boolean(row.is_read),
+            createdAt: row.created_at || new Date().toISOString(),
+          };
+          setData((prev) => {
+            if (prev.notifications.some((n) => n.id === item.id)) return prev;
+            return { ...prev, notifications: [item, ...prev.notifications].slice(0, 100) };
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [data.supabase.url, data.supabase.anonKey]);
 
   const currentUser = data.users.find((u) => u.userId === data.activeUserId && u.isActive) || null;
   const activeRole: RoleId | null =
@@ -62,6 +117,15 @@ export function App() {
       : currentUser?.roles[0] || null;
 
   const activeShift = data.shifts.find((s) => s.status === 'OPEN') || null;
+  const unreadNotifCount = data.notifications.filter((n) => !n.isRead).length;
+  const logoSrc = data.config.logoPublicUrl || data.config.logoDataUrl;
+
+  const pushLocalNotification = (notif: Omit<NotificationItem, 'id' | 'isRead' | 'createdAt'>): NotificationItem => ({
+    ...notif,
+    id: `NOTIF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    isRead: false,
+    createdAt: new Date().toISOString(),
+  });
 
   const handleLoginSuccess = (user: AppUser, initialRole: RoleId) => {
     setData((prev) => ({
@@ -73,7 +137,6 @@ export function App() {
   };
 
   const handleLogout = () => {
-    // Outbox is preserved across logout!
     setData((prev) => ({ ...prev, activeUserId: null, activeRole: null }));
     setShowRoleMenu(false);
   };
@@ -102,9 +165,15 @@ export function App() {
       openedAt: new Date().toISOString(),
       closedAt: null,
     };
+    const notif = pushLocalNotification({
+      category: 'SHIFT_OPEN',
+      title: `Shift Dibuka — ${currentUser.displayName}`,
+      body: `Modal awal: ${formatRupiah(openingCash)}${openingNote ? ` • "${openingNote}"` : ''}`,
+    });
     setData((prev) => ({
       ...prev,
       shifts: [shift, ...prev.shifts],
+      notifications: [notif, ...prev.notifications].slice(0, 100),
       outbox: [
         {
           clientUuid: shift.shiftId,
@@ -131,9 +200,15 @@ export function App() {
       status: 'CLOSED',
       closedAt,
     };
+    const notif = pushLocalNotification({
+      category: 'SHIFT_CLOSE',
+      title: `Shift Ditutup — ${currentUser.displayName}`,
+      body: `Expected: ${formatRupiah(expectedCash)} • Fisik: ${formatRupiah(closingCash)} • Selisih: ${formatRupiah(variance)}${closingNote ? ` • "${closingNote}"` : ''}`,
+    });
     setData((prev) => ({
       ...prev,
       shifts: prev.shifts.map((s) => (s.shiftId === activeShift.shiftId ? updatedShift : s)),
+      notifications: [notif, ...prev.notifications].slice(0, 100),
       auditLogs: [
         {
           id: `LOG-${Date.now()}`,
@@ -162,6 +237,12 @@ export function App() {
 
   const handleCompleteSale = (sale: SaleRecord) => {
     if (!currentUser) return;
+    const itemSummary = sale.items.map((it) => `${it.qtyUnit}x ${it.productName}`).slice(0, 3).join(', ');
+    const notif = pushLocalNotification({
+      category: 'SALE',
+      title: `Transaksi Baru — ${formatRupiah(sale.netTotal)}`,
+      body: `Metode: ${sale.paymentMethod} • Kasir: ${sale.cashierName} • ${itemSummary}`,
+    });
     setData((prev) => {
       const newMovements = [...prev.stockMovements];
       const nextProducts = prev.products.map((p) => {
@@ -190,6 +271,7 @@ export function App() {
         products: nextProducts,
         sales: [sale, ...prev.sales],
         stockMovements: newMovements,
+        notifications: [notif, ...prev.notifications].slice(0, 100),
         outbox: [
           {
             clientUuid: sale.clientUuid,
@@ -436,15 +518,15 @@ export function App() {
 
   return (
     <div className="flex h-full flex-col md:flex-row">
-      {/* Desktop Dark Brand Sidebar (Swagat-inspired) */}
+      {/* Desktop Dark Brand Sidebar */}
       <aside
         className="hidden w-60 shrink-0 flex-col text-white md:flex"
         style={{ background: 'linear-gradient(180deg, var(--brand) 0%, var(--brand-dark) 100%)' }}
       >
         <div className="flex items-center gap-3 border-b border-white/15 px-4 py-4">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/15 text-sm font-bold text-white backdrop-blur-xs">
-            {data.config.logoDataUrl ? (
-              <img src={data.config.logoDataUrl} alt="Logo" className="h-7 w-7 rounded object-contain" />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white/15 text-sm font-bold text-white">
+            {logoSrc ? (
+              <img src={logoSrc} alt={data.config.storeName} className="h-full w-full object-contain bg-white" />
             ) : (
               data.config.storeName.charAt(0).toUpperCase()
             )}
@@ -453,6 +535,18 @@ export function App() {
             <p className="truncate text-sm font-bold text-white">{data.config.storeName}</p>
             <p className="truncate text-[11px] text-white/70">{currentUser.displayName}</p>
           </div>
+          <button
+            onClick={() => setShowNotifications(true)}
+            className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+            title="Notifikasi"
+          >
+            <Bell className="h-4 w-4" />
+            {unreadNotifCount > 0 && (
+              <span className="absolute -right-1 -top-1 rounded-full bg-[#F59E0B] px-1 text-[9px] font-extrabold text-[#141821]">
+                {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+              </span>
+            )}
+          </button>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
@@ -475,7 +569,6 @@ export function App() {
           })}
         </nav>
 
-        {/* Workspace Switcher & Logout (Desktop) */}
         <div className="space-y-2.5 border-t border-white/15 p-3">
           {currentUser.roles.length > 1 && (
             <div>
@@ -506,17 +599,41 @@ export function App() {
         </div>
       </aside>
 
-      {/* Mobile Top Bar with Workspace Switcher & Logout */}
+      {/* Mobile Top Bar */}
       <header className="flex items-center justify-between border-b border-[#E3E6EC] bg-white px-3 py-2 md:hidden">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-bold text-[#141821]">{data.config.storeName}</p>
-          <p className="truncate text-[11px] text-[#646D7E]">{currentUser.displayName}</p>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-bold"
+            style={{ backgroundColor: logoSrc ? '#FFFFFF' : 'var(--brand)', color: 'var(--brand-on)' }}
+          >
+            {logoSrc ? (
+              <img src={logoSrc} alt={data.config.storeName} className="h-full w-full object-contain" />
+            ) : (
+              data.config.storeName.charAt(0).toUpperCase()
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold text-[#141821]">{data.config.storeName}</p>
+            <p className="truncate text-[11px] text-[#646D7E]">{currentUser.displayName}</p>
+          </div>
         </div>
         <div className="relative flex items-center gap-1.5">
+          <button
+            onClick={() => setShowNotifications(true)}
+            className="relative flex h-8 w-8 items-center justify-center rounded-md border border-[#E3E6EC] text-[#3A4252]"
+            title="Notifikasi"
+          >
+            <Bell className="h-4 w-4" />
+            {unreadNotifCount > 0 && (
+              <span className="absolute -right-1 -top-1 rounded-full bg-[#F59E0B] px-1 text-[9px] font-extrabold text-[#141821]">
+                {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+              </span>
+            )}
+          </button>
           {currentUser.roles.length > 1 ? (
             <button
               onClick={() => setShowRoleMenu((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold uppercase"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold uppercase"
               style={{ backgroundColor: 'var(--brand-tint)', color: 'var(--brand)' }}
             >
               {activeRole} <ChevronDown className="h-3.5 w-3.5" />
@@ -637,10 +754,24 @@ export function App() {
         })}
       </nav>
 
-      {/* Shift Modals */}
+      {/* Notifications Drawer */}
+      {showNotifications && (
+        <NotificationsDrawer
+          notifications={data.notifications}
+          onMarkAllRead={() =>
+            setData((prev) => ({
+              ...prev,
+              notifications: prev.notifications.map((n) => ({ ...n, isRead: true })),
+            }))
+          }
+          onClose={() => setShowNotifications(false)}
+        />
+      )}
+
+      {/* PIN-Gated Shift Modals */}
       {showOpenShift && (
         <OpenShiftModal
-          cashierName={currentUser.displayName}
+          currentUser={currentUser}
           onConfirm={handleOpenShift}
           onClose={() => setShowOpenShift(false)}
         />
@@ -648,8 +779,11 @@ export function App() {
       {showCloseShift && activeShift && (
         <CloseShiftModal
           shift={activeShift}
+          currentUser={currentUser}
           sales={data.sales}
           expenses={data.expenses}
+          cashDrawerOps={data.cashDrawerOps}
+          blindCashCount={data.config.blindCashCount}
           onConfirm={handleCloseShift}
           onClose={() => setShowCloseShift(false)}
         />

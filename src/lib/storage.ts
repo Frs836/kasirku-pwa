@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import type { AppData, OutboxItem, StoreConfig, SupabaseSettings } from '../types';
 import { createSeedData } from './seed';
 
-const STORAGE_KEY = 'kasirku_pwa_data_v2';
+const STORAGE_KEY = 'kasirku_pwa_data_v3';
 
 export function hasEnvSupabase(): boolean {
   return Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY);
@@ -27,6 +27,8 @@ export function loadAppData(): AppData {
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
       stockMovements: Array.isArray(parsed.stockMovements) ? parsed.stockMovements : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      cashDrawerOps: Array.isArray(parsed.cashDrawerOps) ? parsed.cashDrawerOps : [],
+      notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       outbox: Array.isArray(parsed.outbox) ? parsed.outbox : [],
     };
@@ -61,6 +63,29 @@ export async function testSupabaseConnection(
   }
 }
 
+/** Uploads the store logo to Supabase Storage (`store-assets`) so `/api/manifest` can serve it as the PWA icon. */
+export async function uploadLogoToSupabaseStorage(
+  settings: SupabaseSettings,
+  file: File,
+  outletId: string
+): Promise<string | null> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) return null;
+  try {
+    const client = createClient(settings.url.trim(), settings.anonKey.trim());
+    const ext = file.type === 'image/png' ? 'png' : 'jpg';
+    const path = `${outletId}/logo-${Date.now()}.${ext}`;
+    const { error } = await client.storage.from('store-assets').upload(path, file, {
+      upsert: true,
+      contentType: file.type || 'image/jpeg',
+    });
+    if (error) return null;
+    const { data } = client.storage.from('store-assets').getPublicUrl(path);
+    return data?.publicUrl || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function syncStoreConfigToSupabase(
   settings: SupabaseSettings,
   config: StoreConfig
@@ -76,12 +101,14 @@ export async function syncStoreConfigToSupabase(
         store_name: config.storeName,
         address: config.address,
         phone: config.phone,
+        logo_url: config.logoPublicUrl || '',
         receipt_header: config.receiptHeader,
         receipt_footer: config.receiptFooter,
         paper_width: config.paperWidth,
         show_logo: config.showLogo,
         show_cashier_name: config.showCashierName,
         show_product_thumbs: config.showProductThumbs,
+        blind_cash_count: config.blindCashCount,
         brand_color_hex: config.brandColorHex,
         qris_mdr_bps: config.qrisMdrBps,
         updated_at: new Date().toISOString(),
@@ -91,7 +118,7 @@ export async function syncStoreConfigToSupabase(
     if (error) {
       return { ok: false, message: `Cache lokal tersimpan, gagal sync Supabase: ${error.message}` };
     }
-    return { ok: true, message: 'Profil toko tersimpan lokal & tersinkron ke Supabase.' };
+    return { ok: true, message: 'Profil toko & logo tersimpan ke Supabase (PWA icon ikut ter-update).' };
   } catch (err) {
     return { ok: false, message: `Cache lokal tersimpan (offline): ${String(err)}` };
   }
@@ -122,9 +149,14 @@ export async function pushOutboxToSupabase(
             client_uuid: item.clientUuid,
             outlet_id: outletId,
             cashier_name: s.cashierName,
+            customer_name: s.customerName || '',
+            order_note: s.orderNote || '',
             payment_method: s.paymentMethod,
+            split_cash_amount: s.splitCashAmount || 0,
+            split_qris_amount: s.splitQrisAmount || 0,
             status: s.status || 'PAID',
             gross_total: s.grossTotal,
+            discount_total: s.discountTotal || 0,
             net_total: s.netTotal,
             mdr_fee: s.mdrFee,
             cogs_total: s.cogsTotal,
@@ -169,6 +201,21 @@ export async function pushOutboxToSupabase(
           { onConflict: 'client_uuid' }
         );
         if (!error) syncedIds.push(item.clientUuid);
+      } else if (item.entityType === 'cash_drawer_op') {
+        const op = item.payload;
+        const { error } = await client.from('cash_drawer_ops').upsert(
+          {
+            client_uuid: item.clientUuid,
+            outlet_id: outletId,
+            shift_id: op.shiftId || '',
+            op_type: op.type,
+            amount: op.amount,
+            note: op.note || '',
+            actor_name: op.actorName || '',
+          },
+          { onConflict: 'client_uuid' }
+        );
+        if (!error) syncedIds.push(item.clientUuid);
       } else if (item.entityType === 'audit_log') {
         const lg = item.payload;
         const { error } = await client.from('audit_logs').insert({
@@ -181,7 +228,7 @@ export async function pushOutboxToSupabase(
         if (!error) syncedIds.push(item.clientUuid);
       }
     } catch {
-      // keep pending in outbox for next retry
+      // keep pending in outbox for retry
     }
   }
 

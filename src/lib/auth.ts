@@ -8,7 +8,6 @@ const lockedUntil = new Map<string, number>();
 
 /**
  * Deterministic salted hash for offline PIN verification (FNV-1a 64-bit hex pair).
- * Keeps browser compatibility synchronous even in non-HTTPS local preview.
  */
 export function hashPin(salt: string, pin: string): string {
   const input = `${salt}:${pin.trim()}`;
@@ -53,15 +52,18 @@ export function verifyUserPin(
 }
 
 // ---- RBAC Matrix (3 roles: kasir, owner, maintainer) ----
+// - maintainer (Faras): ALL features (owner + kasir + system/DB/cron/audit)
+// - owner (Wan Muzenah): ALL business features EXCEPT maintainer-only controls
+// - kasir (Fulanah): Beranda (dashboard), Kasir (POS), and Stok (without HPP/WAC)
 
 export function canAccessTab(role: RoleId, tab: string): boolean {
   switch (role) {
-    case 'kasir':
-      return tab === 'beranda' || tab === 'kasir';
+    case 'maintainer':
+      return true;
     case 'owner':
       return true;
-    case 'maintainer':
-      return tab === 'beranda' || tab === 'stok' || tab === 'pengaturan';
+    case 'kasir':
+      return tab === 'beranda' || tab === 'kasir' || tab === 'stok';
   }
 }
 
@@ -70,23 +72,26 @@ export function canViewHpp(role: RoleId): boolean {
 }
 
 export function canViewFinance(role: RoleId): boolean {
-  return role === 'owner';
+  return role === 'owner' || role === 'maintainer';
 }
 
 export function canEditStoreProfile(role: RoleId): boolean {
-  return role === 'owner';
+  return role === 'owner' || role === 'maintainer';
 }
 
-/** Per user requirement: both owner and maintainer can create & edit user accounts for any role. */
+/** Owner & Maintainer can manage accounts, but ONLY maintainer can edit/create maintainer role. */
 export function canManageAccounts(role: RoleId): boolean {
   return role === 'owner' || role === 'maintainer';
 }
 
-export function canManageSupabase(role: RoleId): boolean {
-  return role === 'owner' || role === 'maintainer';
+export function canManageMaintainerOnly(role: RoleId): boolean {
+  return role === 'maintainer';
 }
 
-/** Enforces at least 1 active owner across the store. */
+export function canManageSupabase(role: RoleId): boolean {
+  return role === 'maintainer';
+}
+
 export function canRemoveOwnerRole(users: AppUser[], targetUserId: string): boolean {
   const activeOwners = users.filter((u) => u.isActive && u.roles.includes('owner'));
   const targetIsActiveOwner = activeOwners.some((u) => u.userId === targetUserId);

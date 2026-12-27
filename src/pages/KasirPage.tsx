@@ -21,6 +21,7 @@ import {
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { ReceiptPreview } from '../components/ReceiptPreview';
 import { useHidBarcodeScanner } from '../hooks/useHidBarcodeScanner';
+import { playScanFeedback } from '../lib/feedback';
 import { calculateMdrFee, formatRupiah } from '../lib/math';
 import type {
   AppData,
@@ -71,6 +72,7 @@ export function KasirPage({
   const [showPayModal, setShowPayModal] = useState(false);
   const [payMethod, setPayMethod] = useState<PaymentMethod>('CASH');
   const [cashInput, setCashInput] = useState('');
+  const [splitCashInput, setSplitCashInput] = useState('');
   const [doneSale, setDoneSale] = useState<SaleRecord | null>(null);
   const [showScanner, setShowScanner] = useState(false);
   const [scanToast, setScanToast] = useState<{ ok: boolean; text: string } | null>(null);
@@ -163,10 +165,12 @@ export function KasirPage({
         if (matchedUnit) {
           addProduct(p, matchedUnit, qty);
           setScanQty(1);
+          playScanFeedback(true);
           showToast(true, `Ditambahkan: ${qty}x ${p.name} (${matchedUnit.unitName})`);
           return;
         }
       }
+      playScanFeedback(false);
       showToast(false, `Barcode "${trimmed}" tidak ditemukan.`);
     },
     [data.products, addProduct, showToast, scanQty]
@@ -227,14 +231,26 @@ export function KasirPage({
     }
     setPayMethod('CASH');
     setCashInput(String(cartTotal));
+    setSplitCashInput(String(Math.floor(cartTotal / 2)));
     setShowPayModal(true);
   };
 
   const confirmSale = () => {
     if (cart.length === 0 || !activeShift) return;
-    const cashVal = payMethod === 'CASH' ? parseInt(cashInput.replace(/[^0-9]/g, ''), 10) || cartTotal : cartTotal;
+    const splitCash =
+      payMethod === 'SPLIT'
+        ? Math.min(cartTotal, Math.max(0, parseInt(splitCashInput.replace(/[^0-9]/g, ''), 10) || 0))
+        : 0;
+    const splitQris = payMethod === 'SPLIT' ? Math.max(0, cartTotal - splitCash) : 0;
+    const cashVal =
+      payMethod === 'CASH'
+        ? parseInt(cashInput.replace(/[^0-9]/g, ''), 10) || cartTotal
+        : payMethod === 'SPLIT'
+          ? splitCash
+          : cartTotal;
     const change = payMethod === 'CASH' ? Math.max(0, cashVal - cartTotal) : 0;
-    const mdrFee = payMethod === 'QRIS' ? calculateMdrFee(cartTotal, data.config.qrisMdrBps) : 0;
+    const qrisBase = payMethod === 'QRIS' ? cartTotal : payMethod === 'SPLIT' ? splitQris : 0;
+    const mdrFee = qrisBase > 0 ? calculateMdrFee(qrisBase, data.config.qrisMdrBps) : 0;
     const cogsTotal = cart.reduce((s, l) => s + l.qtyUnit * l.conversionToBase * l.wacSnapshotBase, 0);
     const uuid = crypto.randomUUID();
     const sale: SaleRecord = {
@@ -246,6 +262,8 @@ export function KasirPage({
       customerName: customerName.trim() || undefined,
       orderNote: orderNote.trim() || undefined,
       paymentMethod: payMethod,
+      splitCashAmount: payMethod === 'SPLIT' ? splitCash : undefined,
+      splitQrisAmount: payMethod === 'SPLIT' ? splitQris : undefined,
       status: 'PAID',
       grossTotal: cartGross,
       discountTotal: cartDiscount,
@@ -834,10 +852,10 @@ export function KasirPage({
               </button>
             </div>
 
-            <div className="mb-4 grid grid-cols-2 gap-2">
+            <div className="mb-4 grid grid-cols-3 gap-1.5">
               <button
                 onClick={() => setPayMethod('CASH')}
-                className="flex items-center justify-center gap-2 rounded-md border py-2.5 text-sm font-semibold"
+                className="flex items-center justify-center gap-1.5 rounded-md border py-2.5 text-xs font-semibold"
                 style={
                   payMethod === 'CASH'
                     ? { borderColor: 'var(--brand)', backgroundColor: 'var(--brand-tint)', color: 'var(--brand)' }
@@ -848,7 +866,7 @@ export function KasirPage({
               </button>
               <button
                 onClick={() => setPayMethod('QRIS')}
-                className="flex items-center justify-center gap-2 rounded-md border py-2.5 text-sm font-semibold"
+                className="flex items-center justify-center gap-1.5 rounded-md border py-2.5 text-xs font-semibold"
                 style={
                   payMethod === 'QRIS'
                     ? { borderColor: 'var(--brand)', backgroundColor: 'var(--brand-tint)', color: 'var(--brand)' }
@@ -857,9 +875,43 @@ export function KasirPage({
               >
                 <QrCode className="h-4 w-4" /> QRIS
               </button>
+              <button
+                onClick={() => setPayMethod('SPLIT')}
+                className="flex items-center justify-center gap-1.5 rounded-md border py-2.5 text-xs font-semibold"
+                style={
+                  payMethod === 'SPLIT'
+                    ? { borderColor: 'var(--brand)', backgroundColor: 'var(--brand-tint)', color: 'var(--brand)' }
+                    : { borderColor: '#E3E6EC', color: '#3A4252' }
+                }
+              >
+                Campur
+              </button>
             </div>
 
-            {payMethod === 'CASH' ? (
+            {payMethod === 'SPLIT' ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#3A4252]">Bagian Tunai (Rp)</label>
+                  <input
+                    type="number"
+                    value={splitCashInput}
+                    onChange={(e) => setSplitCashInput(e.target.value)}
+                    className="h-11 w-full rounded-md border border-[#C5CBD6] px-3 text-base font-bold tabular-nums outline-none focus:border-[var(--brand)]"
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-md bg-[#F6F7F9] px-3 py-2 text-sm">
+                  <span className="text-[#646D7E]">Sisa QRIS</span>
+                  <span className="font-bold text-[#141821] tabular-nums">
+                    {formatRupiah(
+                      Math.max(
+                        0,
+                        cartTotal - Math.min(cartTotal, Math.max(0, parseInt(splitCashInput.replace(/[^0-9]/g, ''), 10) || 0))
+                      )
+                    )}
+                  </span>
+                </div>
+              </div>
+            ) : payMethod === 'CASH' ? (
               <div className="space-y-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#3A4252]">Uang Diterima (Rp)</label>

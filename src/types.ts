@@ -2,11 +2,12 @@ export type TabId = 'beranda' | 'kasir' | 'stok' | 'laporan' | 'pengaturan';
 
 export type RoleId = 'kasir' | 'owner' | 'maintainer';
 
-export type PaymentMethod = 'CASH' | 'QRIS';
+export type PaymentMethod = 'CASH' | 'QRIS' | 'SPLIT';
 
 export interface AppUser {
   userId: string;
   username: string;
+  email: string;
   displayName: string;
   pinSalt: string;
   pinHash: string;
@@ -25,10 +26,12 @@ export interface StoreConfig {
   showLogo: boolean;
   showCashierName: boolean;
   showProductThumbs: boolean;
+  blindCashCount: boolean;
   brandColorHex: string;
   qrisMdrBps: number;
   qrisImageDataUrl: string;
   logoDataUrl: string;
+  logoPublicUrl?: string;
 }
 
 export interface ProductUnit {
@@ -48,6 +51,7 @@ export interface Product {
   currentStockBase: number;
   wacCostBase: number; // integer Rupiah per base_unit
   minStockBase: number;
+  expiryDate?: string; // YYYY-MM-DD optional
   imageDataUrl?: string;
   units: ProductUnit[];
 }
@@ -95,6 +99,8 @@ export interface SaleRecord {
   customerName?: string;
   orderNote?: string;
   paymentMethod: PaymentMethod;
+  splitCashAmount?: number;
+  splitQrisAmount?: number;
   status: 'PAID' | 'VOID';
   grossTotal: number;
   discountTotal?: number;
@@ -134,6 +140,25 @@ export interface ExpenseRecord {
   createdAt: string;
 }
 
+export interface CashDrawerOp {
+  id: string;
+  shiftId: string;
+  type: 'CASH_IN' | 'CASH_OUT';
+  amount: number;
+  note: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  category: 'SALE' | 'SHIFT_OPEN' | 'SHIFT_CLOSE' | 'LOW_STOCK' | 'DAILY_RECAP' | 'EXPIRY';
+  title: string;
+  body: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
 export interface AuditLogEntry {
   id: string;
   actorUserId: string;
@@ -152,7 +177,7 @@ export interface SupabaseSettings {
 
 export interface OutboxItem {
   clientUuid: string;
-  entityType: 'sale' | 'stock_movement' | 'expense' | 'store_config' | 'shift' | 'audit_log';
+  entityType: 'sale' | 'stock_movement' | 'expense' | 'store_config' | 'shift' | 'audit_log' | 'cash_drawer_op';
   payload: Record<string, unknown>;
   createdAt: string;
   synced?: boolean;
@@ -170,6 +195,8 @@ export interface AppData {
   sales: SaleRecord[];
   stockMovements: StockMovement[];
   expenses: ExpenseRecord[];
+  cashDrawerOps: CashDrawerOp[];
+  notifications: NotificationItem[];
   auditLogs: AuditLogEntry[];
   outbox: OutboxItem[];
   supabase: SupabaseSettings;
