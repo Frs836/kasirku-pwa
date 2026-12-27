@@ -5,7 +5,7 @@ import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { CloseShiftModal, OpenShiftModal } from './components/ShiftModal';
 import { canAccessTab } from './lib/auth';
 import { computeBrandTokens, formatRupiah } from './lib/math';
-import { loadAppData, saveAppData } from './lib/storage';
+import { fetchUsersFromSupabase, loadAppData, saveAppData, upsertUserToSupabase } from './lib/storage';
 import { BerandaPage } from './pages/BerandaPage';
 import { KasirPage } from './pages/KasirPage';
 import { LaporanPage } from './pages/LaporanPage';
@@ -69,6 +69,20 @@ export function App() {
       if (appleIcon) appleIcon.href = logoSrc;
     }
   }, [data.config.brandColorHex, data.config.storeName, data.config.logoPublicUrl, data.config.logoDataUrl]);
+
+  // Sync users & store config from Supabase on startup so login/emails/PINs are always up to date
+  useEffect(() => {
+    if (!data.supabase.url.trim() || !data.supabase.anonKey.trim()) return;
+    let active = true;
+    fetchUsersFromSupabase(data.supabase).then((remoteUsers) => {
+      if (active && remoteUsers && remoteUsers.length > 0) {
+        setData((prev) => ({ ...prev, users: remoteUsers }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [data.supabase.url, data.supabase.anonKey]);
 
   // Supabase Realtime subscription for server/pg_cron notifications
   useEffect(() => {
@@ -478,6 +492,7 @@ export function App() {
 
   const handleSaveUser = (savedUser: AppUser) => {
     if (!currentUser) return;
+    void upsertUserToSupabase(data.supabase, data.config.outletId, savedUser);
     setData((prev) => {
       const exists = prev.users.some((u) => u.userId === savedUser.userId);
       const nextUsers = exists

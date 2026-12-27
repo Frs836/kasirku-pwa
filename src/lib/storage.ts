@@ -1,8 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
-import type { AppData, OutboxItem, StoreConfig, SupabaseSettings } from '../types';
+import type { AppData, AppUser, OutboxItem, RoleId, StoreConfig, SupabaseSettings } from '../types';
 import { createSeedData } from './seed';
 
-const STORAGE_KEY = 'kasirku_pwa_data_v3';
+const STORAGE_KEY = 'kasirku_pwa_data_v4';
 
 export function hasEnvSupabase(): boolean {
   return Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY);
@@ -42,6 +42,64 @@ export function saveAppData(data: AppData): void {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export async function fetchUsersFromSupabase(
+  settings: SupabaseSettings
+): Promise<AppUser[] | null> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) return null;
+  try {
+    const client = createClient(settings.url.trim(), settings.anonKey.trim());
+    const { data, error } = await client
+      .from('app_users')
+      .select('user_id, username, email, display_name, pin_salt, pin_hash, roles, is_active')
+      .order('display_name', { ascending: true });
+    if (error || !data || data.length === 0) return null;
+    return data.map((r) => ({
+      userId: String(r.user_id),
+      username: String(r.username),
+      email: String(r.email),
+      displayName: String(r.display_name),
+      pinSalt: String(r.pin_salt),
+      pinHash: String(r.pin_hash),
+      roles: Array.isArray(r.roles) ? (r.roles as RoleId[]) : ['kasir'],
+      isActive: Boolean(r.is_active),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertUserToSupabase(
+  settings: SupabaseSettings,
+  outletId: string,
+  user: AppUser
+): Promise<{ ok: boolean; message: string }> {
+  if (!settings.url.trim() || !settings.anonKey.trim()) {
+    return { ok: false, message: 'Tersimpan lokal.' };
+  }
+  try {
+    const client = createClient(settings.url.trim(), settings.anonKey.trim());
+    const { error } = await client.from('app_users').upsert(
+      {
+        user_id: user.userId,
+        outlet_id: outletId,
+        username: user.username,
+        email: user.email,
+        display_name: user.displayName,
+        pin_salt: user.pinSalt,
+        pin_hash: user.pinHash,
+        roles: user.roles,
+        is_active: user.isActive,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+    if (error) return { ok: false, message: error.message };
+    return { ok: true, message: 'Tersimpan ke Supabase.' };
+  } catch (err) {
+    return { ok: false, message: String(err) };
   }
 }
 

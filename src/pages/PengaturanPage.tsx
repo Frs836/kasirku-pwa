@@ -41,11 +41,16 @@ export function PengaturanPage({
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
   const [isNewUser, setIsNewUser] = useState(false);
   const [uUsername, setUUsername] = useState('');
+  const [uEmail, setUEmail] = useState('');
   const [uDisplayName, setUDisplayName] = useState('');
   const [uPin, setUPin] = useState('');
   const [uRoles, setURoles] = useState<RoleId[]>(['kasir']);
   const [uActive, setUActive] = useState(true);
   const [uError, setUError] = useState('');
+
+  // Self PIN change
+  const [myNewPin, setMyNewPin] = useState('');
+  const [myPinMsg, setMyPinMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const envLocked = hasEnvSupabase();
   const canEditProfile = canEditStoreProfile(activeRole);
@@ -113,6 +118,7 @@ export function PengaturanPage({
       isActive: true,
     });
     setUUsername('');
+    setUEmail('');
     setUDisplayName('');
     setUPin('');
     setURoles(['kasir']);
@@ -124,6 +130,7 @@ export function PengaturanPage({
     setIsNewUser(false);
     setEditingUser(u);
     setUUsername(u.username);
+    setUEmail(u.email || '');
     setUDisplayName(u.displayName);
     setUPin('');
     setURoles([...u.roles]);
@@ -172,7 +179,7 @@ export function PengaturanPage({
     onSaveUser({
       ...editingUser,
       username: uname,
-      email: editingUser.email || `${uname}@toko.local`,
+      email: uEmail.trim().toLowerCase() || `${uname}@toko.local`,
       displayName: dname,
       pinHash: nextPinHash,
       roles: uRoles,
@@ -189,6 +196,49 @@ export function PengaturanPage({
           Login sebagai <strong className="text-[#141821]">{currentUser.displayName}</strong> ({activeRole.toUpperCase()})
         </p>
       </div>
+
+      {/* Ganti PIN Saya (Semua Role) */}
+      <section className="space-y-2.5 rounded-xl border border-[#E3E6EC] bg-white p-4">
+        <h2 className="text-sm font-bold text-[#141821]">Ganti PIN Akun Saya</h2>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={6}
+            value={myNewPin}
+            onChange={(e) => {
+              setMyNewPin(e.target.value);
+              setMyPinMsg(null);
+            }}
+            placeholder="Masukkan PIN baru (4-6 digit)"
+            className="h-9 min-w-[200px] flex-1 rounded-md border border-[#C5CBD6] px-3 text-sm tracking-widest"
+          />
+          <button
+            onClick={() => {
+              const cleaned = myNewPin.trim();
+              if (!/^\d{4,6}$/.test(cleaned)) {
+                setMyPinMsg({ ok: false, text: 'PIN harus 4-6 digit angka.' });
+                return;
+              }
+              onSaveUser({
+                ...currentUser,
+                pinHash: hashPin(currentUser.pinSalt, cleaned),
+              });
+              setMyNewPin('');
+              setMyPinMsg({ ok: true, text: 'PIN berhasil diperbarui & disinkronkan.' });
+            }}
+            className="h-9 rounded-md px-4 text-xs font-bold"
+            style={{ backgroundColor: 'var(--brand)', color: 'var(--brand-on)' }}
+          >
+            Simpan PIN Baru
+          </button>
+        </div>
+        {myPinMsg && (
+          <p className={`text-xs font-medium ${myPinMsg.ok ? 'text-[#147D4B]' : 'text-[#B42318]'}`}>
+            {myPinMsg.text}
+          </p>
+        )}
+      </section>
 
       {/* Kelola Akun & Role (Owner & Maintainer) */}
       {canManageUsers && (
@@ -218,7 +268,7 @@ export function PengaturanPage({
                     {!u.isActive && <span className="text-[11px] text-[#B42318]">(Nonaktif)</span>}
                   </p>
                   <p className="text-[11px] text-[#646D7E]">
-                    @{u.username} • Role: {u.roles.join(', ')}
+                    {u.email} • @{u.username} • Role: {u.roles.join(', ')}
                   </p>
                 </div>
                 <button
@@ -490,6 +540,10 @@ export function PengaturanPage({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">{isNewUser ? 'Buat Akun Baru' : `Edit ${editingUser.displayName}`}</h3>
               <button onClick={() => setEditingUser(null)}><X className="h-4 w-4" /></button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Email *</label>
+              <input type="email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="nama@email.com" className="h-9 w-full rounded-md border border-[#C5CBD6] px-3 text-sm" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Username *</label>
